@@ -47,6 +47,12 @@ import type { LLSDReal } from './llsd/LLSDReal';
 import { LLSDArray } from './llsd/LLSDArray';
 import type { GetObjectsOptions } from './commands/RegionCommands';
 
+/** CreateSelected prims are selected for their properties at most this many times. */
+const SELECT_TRIES = 5;
+/** Missing objects asked for within this long go in one batch (ms), at most this many a message. */
+const MISSING_BATCH_MS = 250;
+const MISSING_PER_MESSAGE = 200;
+
 export class ObjectStoreLite implements IObjectStore
 {
     public rtree?: RBush3D;
@@ -97,6 +103,14 @@ export class ObjectStoreLite implements IObjectStore
     private readonly physicsSubscription: Subscription;
     private readonly selectedPrimsWithoutUpdate = new Map<number, boolean>();
     private selectedChecker?: NodeJS.Timeout;
+    /** CreateSelected prims selected for their properties, and how many times (given up after SELECT_TRIES). */
+    private readonly selectTries = new Map<number, number>();
+    /** Missing objects to ask for in the next batch (requestMissingObject, flushMissing). */
+    private readonly missingQueue = new Set<number>();
+    private missingFlush?: NodeJS.Timeout;
+    /** Asked-for objects to deselect: once each has arrived or its wait has ended. */
+    private readonly deselectQueue = new Set<number>();
+    private deselectFlush?: NodeJS.Timeout;
     private readonly blacklist: Map<number, Date> = new Map<number, Date>();
     private readonly pendingResolves: Set<number> = new Set<number>();
 
@@ -234,20 +248,30 @@ export class ObjectStoreLite implements IObjectStore
                     {
                         selectObjects = selectObjects.slice(0, 20);
                     }
-                    if (selectObjects.length > 0)
+                    // Each prim at most SELECT_TRIES times: one whose properties never come
+                    // was selected every second for good (hundreds of selects a minute).
+                    const ids: number[] = [];
+                    for (const key of selectObjects)
+                    {
+                        const id = parseInt(key, 10);
+                        const tries = (this.selectTries.get(id) ?? 0) + 1;
+                        if (tries > SELECT_TRIES)
+                        {
+                            this.selectedPrimsWithoutUpdate.delete(id);
+                            this.selectTries.delete(id);
+                            continue;
+                        }
+                        this.selectTries.set(id, tries);
+                        ids.push(id);
+                    }
+                    if (ids.length > 0)
                     {
                         const selectObject = new ObjectSelectMessage();
                         selectObject.AgentData = {
                             AgentID: this.agent.agentID,
                             SessionID: this.circuit.sessionID
                         };
-                        selectObject.ObjectData = [];
-                        for (const id of selectObjects)
-                        {
-                            selectObject.ObjectData.push({
-                                ObjectLocalID: parseInt(id, 10)
-                            });
-                        }
+                        selectObject.ObjectData = ids.map((id) => ({ ObjectLocalID: id }));
                         this.circuit.sendMessage(selectObject, PacketFlags.Reliable);
                     }
                 }
@@ -401,6 +425,16 @@ export class ObjectStoreLite implements IObjectStore
 
     public shutdown(): void
     {
+        if (this.missingFlush !== undefined)
+        {
+            clearTimeout(this.missingFlush);
+            this.missingFlush = undefined;
+        }
+        if (this.deselectFlush !== undefined)
+        {
+            clearTimeout(this.deselectFlush);
+            this.deselectFlush = undefined;
+        }
         if (this.selectedChecker !== undefined)
         {
             clearInterval(this.selectedChecker);
@@ -626,6 +660,7 @@ export class ObjectStoreLite implements IObjectStore
     private applyObjectProperties(o: GameObject, obj: any): void
     {
         this.selectedPrimsWithoutUpdate.delete(o.ID);
+        this.selectTries.delete(o.ID);
         // const n = Utils.BufferToStringSimple(obj.Name); // Currently unused
         o.creatorID = obj.CreatorID;
         o.creationDate = obj.CreationDate;
@@ -698,29 +733,13 @@ export class ObjectStoreLite implements IObjectStore
                 this.blacklist.delete(localID);
             }
         }
-        const rmo = new RequestMultipleObjectsMessage();
-        rmo.AgentData = {
-            AgentID: this.agent.agentID,
-            SessionID: this.circuit.sessionID
-        };
-        rmo.ObjectData = [];
-        rmo.ObjectData.push({
-            CacheMissType: 0,
-            ID: localID
-        });
-        this.circuit.sendMessage(rmo, PacketFlags.Reliable);
-
-        const selectObject = new ObjectSelectMessage();
-        selectObject.AgentData = {
-            AgentID: this.agent.agentID,
-            SessionID: this.circuit.sessionID
-        };
-        selectObject.ObjectData = [
-                {
-                    'ObjectLocalID': localID
-                }
-            ];
-        this.circuit.sendMessage(selectObject, PacketFlags.Reliable);
+        // Asked for with others in one batch (flushMissing): one message each was hundreds a
+        // minute at a crowded login.
+        this.missingQueue.add(localID);
+        this.missingFlush ??= setTimeout(() =>
+        {
+            this.flushMissing();
+        }, MISSING_BATCH_MS);
 
         try
         {
@@ -762,20 +781,60 @@ export class ObjectStoreLite implements IObjectStore
         }
         finally
         {
-            if (this.circuit)
+            // Deselected only now, once it has come or its wait is over, as before (batched).
+            this.deselectQueue.add(localID);
+            this.deselectFlush ??= setTimeout(() =>
             {
-                const deselectObject = new ObjectDeselectMessage();
-                deselectObject.AgentData = {
-                    AgentID: this.agent.agentID,
-                    SessionID: this.circuit.sessionID
-                };
-                deselectObject.ObjectData = [
-                    {
-                        'ObjectLocalID': localID
-                    }
-                ];
-                this.circuit.sendMessage(deselectObject, PacketFlags.Reliable);
-            }
+                this.flushDeselect();
+            }, MISSING_BATCH_MS);
+        }
+    }
+
+    /**
+     * The missing objects queued by requestMissingObject, asked for together: one
+     * RequestMultipleObjects and a select of the same (a selected object is sent again
+     * whole), at most MISSING_PER_MESSAGE a message. Each is deselected once it has
+     * arrived or its wait has ended (flushDeselect).
+     */
+    private flushMissing(): void
+    {
+        this.missingFlush = undefined;
+        const ids = [...this.missingQueue];
+        this.missingQueue.clear();
+        if (!this.circuit || ids.length === 0)
+        {
+            return;
+        }
+        const agentData = { AgentID: this.agent.agentID, SessionID: this.circuit.sessionID };
+        for (let i = 0; i < ids.length; i += MISSING_PER_MESSAGE)
+        {
+            const batch = ids.slice(i, i + MISSING_PER_MESSAGE);
+            const rmo = new RequestMultipleObjectsMessage();
+            rmo.AgentData = agentData;
+            rmo.ObjectData = batch.map((ID) => ({ CacheMissType: 0, ID }));
+            this.circuit.sendMessage(rmo, PacketFlags.Reliable);
+            const selectObject = new ObjectSelectMessage();
+            selectObject.AgentData = agentData;
+            selectObject.ObjectData = batch.map((ObjectLocalID) => ({ ObjectLocalID }));
+            this.circuit.sendMessage(selectObject, PacketFlags.Reliable);
+        }
+    }
+
+    private flushDeselect(): void
+    {
+        this.deselectFlush = undefined;
+        const ids = [...this.deselectQueue];
+        this.deselectQueue.clear();
+        if (!this.circuit || ids.length === 0)
+        {
+            return;
+        }
+        for (let i = 0; i < ids.length; i += MISSING_PER_MESSAGE)
+        {
+            const deselectObject = new ObjectDeselectMessage();
+            deselectObject.AgentData = { AgentID: this.agent.agentID, SessionID: this.circuit.sessionID };
+            deselectObject.ObjectData = ids.slice(i, i + MISSING_PER_MESSAGE).map((ObjectLocalID) => ({ ObjectLocalID }));
+            this.circuit.sendMessage(deselectObject, PacketFlags.Reliable);
         }
     }
 
