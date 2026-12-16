@@ -214,7 +214,7 @@ export class ObjectStoreLite implements IObjectStore
             }
         });
 
-        if (!(this.options & BotOptionFlags.LiteObjectStore))
+        if (!(this.options & BotOptionFlags.LiteObjectStore) && !(this.options & BotOptionFlags.NoSelectCreateSelected))
         {
             this.selectedChecker = setInterval(() =>
             {
@@ -782,11 +782,15 @@ export class ObjectStoreLite implements IObjectStore
         finally
         {
             // Deselected only now, once it has come or its wait is over, as before (batched).
-            this.deselectQueue.add(localID);
-            this.deselectFlush ??= setTimeout(() =>
+            // (Never selected with NoSelectMissingObjects.)
+            if (!(this.options & BotOptionFlags.NoSelectMissingObjects))
             {
-                this.flushDeselect();
-            }, MISSING_BATCH_MS);
+                this.deselectQueue.add(localID);
+                this.deselectFlush ??= setTimeout(() =>
+                {
+                    this.flushDeselect();
+                }, MISSING_BATCH_MS);
+            }
         }
     }
 
@@ -813,6 +817,10 @@ export class ObjectStoreLite implements IObjectStore
             rmo.AgentData = agentData;
             rmo.ObjectData = batch.map((ID) => ({ CacheMissType: 0, ID }));
             this.circuit.sendMessage(rmo, PacketFlags.Reliable);
+            if (this.options & BotOptionFlags.NoSelectMissingObjects)
+            {
+                continue;
+            }
             const selectObject = new ObjectSelectMessage();
             selectObject.AgentData = agentData;
             selectObject.ObjectData = batch.map((ObjectLocalID) => ({ ObjectLocalID }));
