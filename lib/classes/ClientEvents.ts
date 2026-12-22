@@ -11,6 +11,7 @@ import type { FriendRequestEvent } from '../events/FriendRequestEvent';
 import type { InventoryOfferedEvent } from '../events/InventoryOfferedEvent';
 import type { LureEvent } from '../events/LureEvent';
 import type { TeleportEvent } from '../events/TeleportEvent';
+import type { RegionArrivedEvent } from '../events/RegionArrivedEvent';
 import type { DisconnectEvent } from '../events/DisconnectEvent';
 import type { GroupChatEvent } from '../events/GroupChatEvent';
 import type { GroupNoticeEvent } from '../events/GroupNoticeEvent';
@@ -45,6 +46,7 @@ export class ClientEvents
     public onInventoryOffered: Subject<InventoryOfferedEvent> = new Subject<InventoryOfferedEvent>();
     public onLure: Subject<LureEvent> = new Subject<LureEvent>();
     public onTeleportEvent: Subject<TeleportEvent> = new Subject<TeleportEvent>();
+    public onRegionArrived: Subject<RegionArrivedEvent> = new Subject<RegionArrivedEvent>();
     public onDisconnected: Subject<DisconnectEvent>  = new Subject<DisconnectEvent>();
     public onCircuitLatency: Subject<number> = new Subject<number>();
     public onGroupChat: Subject<GroupChatEvent> = new Subject<GroupChatEvent>();

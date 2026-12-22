@@ -14,7 +14,9 @@ import { RegionHandshakeReplyMessage } from './classes/messages/RegionHandshakeR
 import { RegionProtocolFlags } from './enums/RegionProtocolFlags';
 import { AgentDataUpdateRequestMessage } from './classes/messages/AgentDataUpdateRequest';
 import type { TeleportProgressMessage } from './classes/messages/TeleportProgress';
+import type { TeleportLocalMessage } from './classes/messages/TeleportLocal';
 import { TeleportEvent } from './events/TeleportEvent';
+import { RegionArrivedEvent } from './events/RegionArrivedEvent';
 import { ClientEvents } from './classes/ClientEvents';
 import { TeleportEventType } from './enums/TeleportEventType';
 import { ClientCommands } from './classes/ClientCommands';
@@ -171,7 +173,7 @@ export class Bot
             this.ping = null;
         }
 
-        await this.connectToSim(requested);
+        await this.connectToSim(requested, true);
     }
 
     public async waitForEventQueue(timeout = 1000): Promise<void>
@@ -262,7 +264,7 @@ export class Bot
         return this.agent.agentID;
     }
 
-    public async connectToSim(requested = false): Promise<void>
+    public async connectToSim(requested = false, regionChange = false): Promise<void>
     {
         if (!requested)
         {
@@ -295,12 +297,18 @@ export class Bot
 
         let agentPosition: Vector3 | null = null;
         let regionName: string | null = null;
-        const arrivedAt: { position?: Vector3 } = {};
+        const arrivedAt: { position?: Vector3, lookAt?: Vector3 } = {};
 
         const moved = circuit.waitForMessage<AgentMovementCompleteMessage>(Message.AgentMovementComplete, 60000).then((agentMovementMsg: AgentMovementCompleteMessage) =>
         {
             agentPosition = agentMovementMsg.Data.Position;
             arrivedAt.position = agentMovementMsg.Data.Position;
+            arrivedAt.lookAt = agentMovementMsg.Data.LookAt;
+            if (regionChange)
+            {
+                // Before the first AgentUpdate here, which would turn us back the way we faced before.
+                this.agent.faceDirection(agentMovementMsg.Data.LookAt);
+            }
             if (regionName !== null)
             {
                 if (this.stayRegion === '' || requested)
@@ -382,6 +390,10 @@ export class Bot
                     this.stayPut(this.stay, regionName, agentPosition);
                 }
             }
+            if (regionChange)
+            {
+                this.arrived(false, arrivedAt.position, arrivedAt.lookAt);
+            }
         }).catch((error: unknown) =>
         {
             console.error('Timed out getting handshake');
@@ -394,7 +406,19 @@ export class Bot
             SessionID: circuit.sessionID
         };
         circuit.sendMessage(agentRequest, PacketFlags.Reliable);
-        await this.agent.setInitialAppearance();
+        try
+        {
+            await this.agent.setInitialAppearance();
+        }
+        catch (error: unknown)
+        {
+            if (!regionChange)
+            {
+                throw error;
+            }
+            // We are in the new region and have our appearance already: carry on.
+            console.error('No wearables from the new region', error);
+        }
         await arrived;
         this.agent.circuitActive();
 
@@ -503,6 +527,10 @@ export class Bot
                         }
 
                         this.clientEvents.onTeleportEvent.next(tpEvent);
+
+                        const local = packet.message as TeleportLocalMessage;
+                        this.agent.faceDirection(local.Info.LookAt);
+                        this.arrived(true, local.Info.Position, local.Info.LookAt);
                         break;
                     }
                     case Message.TeleportStart:
@@ -553,6 +581,15 @@ export class Bot
                         break;
                 }
             });
+    }
+
+    private arrived(local: boolean, position?: Vector3, lookAt?: Vector3): void
+    {
+        const event = new RegionArrivedEvent();
+        event.local = local;
+        event.position = position;
+        event.lookAt = lookAt;
+        this.clientEvents.onRegionArrived.next(event);
     }
 
     private closeCircuit(): void

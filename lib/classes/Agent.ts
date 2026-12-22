@@ -231,8 +231,30 @@ export class Agent
         ], this.onMessage.bind(this));
     }
 
+    /** Face along a direction (its horizontal part), from the next AgentUpdate on. */
+    public faceDirection(direction: Vector3): void
+    {
+        if (!Number.isFinite(direction.x) || !Number.isFinite(direction.y) || Math.hypot(direction.x, direction.y) < 1e-3)
+        {
+            return;
+        }
+        const half = Math.atan2(direction.y, direction.x) / 2;
+        for (const rotation of [this.bodyRotation, this.headRotation])
+        {
+            rotation.x = 0;
+            rotation.y = 0;
+            rotation.z = Math.sin(half);
+            rotation.w = Math.cos(half);
+        }
+    }
+
     public circuitActive(): void
     {
+        // Called again for each new region: only one timer may run.
+        if (this.agentUpdateTimer !== null)
+        {
+            clearInterval(this.agentUpdateTimer);
+        }
         this.agentUpdateTimer = setInterval(this.sendAgentUpdate.bind(this), 1000);
     }
 
