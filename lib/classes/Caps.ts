@@ -145,6 +145,7 @@ export class Caps
         req.push('ViewerMetrics');
         req.push('ViewerStartAuction');
         req.push('ViewerStats');
+        req.push('VoiceSignalingRequest');
 
         this.active = true;
         this.requestPost(seedURL, LLSD.LLSD.formatXML(req), 'application/llsd+xml').then((resp: ICapResponse) =>
