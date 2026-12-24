@@ -464,7 +464,9 @@ export class EventQueueClient
                                     {
                                         const body = event.body.Script as {
                                             ItemID: any,
-                                            Mono: boolean,
+                                            Mono?: boolean,
+                                            Luau?: boolean,
+                                            LuauLanguage?: boolean,
                                             ObjectID: any,
                                             Running: boolean
                                         }[];
@@ -472,7 +474,9 @@ export class EventQueueClient
                                         {
                                             this.clientEvents.onScriptRunningReply.next({
                                                 ItemID: new UUID(it.ItemID.toString()),
-                                                Mono: it.Mono,
+                                                Mono: it.Mono ?? false,
+                                                Luau: it.Luau ?? false,
+                                                LuauLanguage: it.LuauLanguage ?? false,
                                                 ObjectID: new UUID(it.ObjectID.toString()),
                                                 Running: it.Running
                                             });

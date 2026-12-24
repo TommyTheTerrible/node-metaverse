@@ -79,6 +79,9 @@ export class ClientEvents
     public onScriptRunningReply = new Subject<{
         ItemID: UUID,
         Mono: boolean,
+        /** Runs on the Luau VM: written in Lua if LuauLanguage is set too, else in LSL. */
+        Luau: boolean,
+        LuauLanguage: boolean,
         ObjectID: UUID,
         Running: boolean
     }>();
