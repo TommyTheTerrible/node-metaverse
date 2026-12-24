@@ -11,10 +11,12 @@ import { InventorySortOrder } from '../enums/InventorySortOrder';
 import { InventoryType } from '../enums/InventoryType';
 import { Message } from '../enums/Message';
 import { PacketFlags } from '../enums/PacketFlags';
-import { PermissionMask } from '../enums/PermissionMask';
+import type { PermissionMask } from '../enums/PermissionMask';
 import { WearableType } from '../enums/WearableType';
 import type { Agent } from './Agent';
 import { InventoryItem } from './InventoryItem';
+import type { IUploadPermissions } from './interfaces/IUploadPermissions';
+import { DEFAULT_UPLOAD_PERMISSIONS } from './interfaces/IUploadPermissions';
 import { LLWearable } from './LLWearable';
 import { Logger } from './Logger';
 import { AssetUploadRequestMessage } from './messages/AssetUploadRequest';
@@ -257,7 +259,11 @@ export class InventoryFolder
         }
     }
 
-    public async uploadAsset(type: AssetType, inventoryType: InventoryType, data: Buffer, name: string, description: string, flags: InventoryItemFlags = InventoryItemFlags.None): Promise<InventoryItem>
+    /**
+     * Uploads a file as a new item in this folder. `permissions` are those of textures, sounds and
+     * animations; the types that are made first and then filled in get the simulator's.
+     */
+    public async uploadAsset(type: AssetType, inventoryType: InventoryType, data: Buffer, name: string, description: string, flags: InventoryItemFlags = InventoryItemFlags.None, permissions: IUploadPermissions = {}): Promise<InventoryItem>
     {
         switch (inventoryType)
         {
@@ -309,9 +315,9 @@ export class InventoryFolder
             'inventory_type': InventoryTypeRegistry.getTypeName(inventoryType),
             'name': name,
             'description': description,
-            'everyone_mask': PermissionMask.All,
-            'group_mask': PermissionMask.All,
-            'next_owner_mask': PermissionMask.All,
+            'everyone_mask': permissions.everyone ?? DEFAULT_UPLOAD_PERMISSIONS.everyone,
+            'group_mask': permissions.group ?? DEFAULT_UPLOAD_PERMISSIONS.group,
+            'next_owner_mask': permissions.nextOwner ?? DEFAULT_UPLOAD_PERMISSIONS.nextOwner,
             'expected_upload_cost': uploadCost
         });
 
@@ -373,7 +379,7 @@ export class InventoryFolder
         return null;
     }
 
-    public async uploadMesh(name: string, description: string, mesh: Buffer, confirmCostCallback: (cost: number) => Promise<boolean>): Promise<InventoryItem>
+    public async uploadMesh(name: string, description: string, mesh: Buffer, confirmCostCallback: (cost: number) => Promise<boolean>, permissions: IUploadPermissions = {}): Promise<InventoryItem>
     {
         const decodedMesh = await LLMesh.from(mesh);
 
@@ -414,9 +420,9 @@ export class InventoryFolder
             'inventory_type': 'object',
             'folder_id': new LLSD.UUID(this.folderID.toString()),
             'texture_folder_id': new LLSD.UUID(this.agent.inventory.findFolderForType(FolderType.Texture)),
-            'everyone_mask': PermissionMask.All,
-            'group_mask': PermissionMask.All,
-            'next_owner_mask': PermissionMask.All
+            'everyone_mask': permissions.everyone ?? DEFAULT_UPLOAD_PERMISSIONS.everyone,
+            'group_mask': permissions.group ?? DEFAULT_UPLOAD_PERMISSIONS.group,
+            'next_owner_mask': permissions.nextOwner ?? DEFAULT_UPLOAD_PERMISSIONS.nextOwner
         };
         let result: any = null;
         try
