@@ -239,7 +239,7 @@ export class AssetCommands extends CommandsBase
                 Priority: 100.0 + (priority ? 1.0 : 0.0),
                 Params: transferParams
             };
-            let gotInfo = true;
+            let gotInfo = false;
             let expectedSize = 0;
             const packets: Record<number, Buffer> = {};
             let subscription: Subscription | undefined = undefined;
@@ -363,6 +363,8 @@ export class AssetCommands extends CommandsBase
                                     reject(new Error('Not Found'));
                                     break;
                                 case TransferStatus.Done:
+                                    expectedSize = messg.TransferInfo.Size;
+                                    gotInfo = true;
                                     break;
                             }
 
