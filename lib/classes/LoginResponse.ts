@@ -214,6 +214,12 @@ export class LoginResponse
                 case 'openid_url':
                     this.agent.openID.url = String(val);
                     break;
+                case 'account_level_benefits':
+                    if (val !== null && typeof val === 'object')
+                    {
+                        this.agent.benefits = val;
+                    }
+                    break;
                 case 'max-agent-groups':
                     this.agent.maxGroups = parseInt(val, 10);
                     break;

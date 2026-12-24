@@ -42,6 +42,8 @@ export class Agent
     public agentID: UUID;
     public activeGroupID: UUID = UUID.zero();
     public accessMax: string;
+    /** What the account's level gives and costs, as the login sent it (upload costs, limits), by name. */
+    public benefits: Record<string, unknown> = {};
     public regionAccess: string;
     public agentAccess: string;
     public currentRegion: Region;
