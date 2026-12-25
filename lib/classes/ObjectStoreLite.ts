@@ -325,7 +325,8 @@ export class ObjectStoreLite implements IObjectStore
             const objsByParent = this.objectsByParent.get(objectID);
             if (objsByParent)
             {
-                for (const childObjID of objsByParent)
+                // (Each takes itself out of the list.)
+                for (const childObjID of [...objsByParent])
                 {
                     this.deleteObject(childObjID);
                 }
@@ -427,6 +428,12 @@ export class ObjectStoreLite implements IObjectStore
     /** The bot's avatar is this object here. The agent's own localID is the one in the region it is in. */
     protected setOwnLocalID(localID: number): void
     {
+        const before = this.ownID;
+        if (localID !== 0 && before !== 0 && before !== localID && this.region !== undefined)
+        {
+            // It has been here before, and was kept when it left (killObject).
+            this.deleteObject(before);
+        }
         this.ownID = localID;
         if (this.region === undefined || this.agent.currentRegion === this.region)
         {
@@ -1529,6 +1536,12 @@ export class ObjectStoreLite implements IObjectStore
         for (const obj of killObj.ObjectData)
         {
             const objectID = obj.ID;
+            if (objectID !== 0 && objectID === this.ownLocalID && this.region !== undefined)
+            {
+                // Never the bot's own avatar, as the viewer: at a border the simulators send such
+                // kills, and nothing brings it back. A new local ID replaces it (setOwnLocalID).
+                continue;
+            }
             if (this.objectCache)
             {
                 this.forgetCached(objectID);

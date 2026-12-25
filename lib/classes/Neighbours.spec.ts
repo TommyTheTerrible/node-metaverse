@@ -178,6 +178,27 @@ describe('Neighbours', () =>
         expect(home.count(Message.UseCircuitCode)).toBe(1);
     });
 
+    it('keeps its avatar when a simulator kills it at a border, until it comes back as another object', async() =>
+    {
+        await login();
+        bot.neighbours?.setOn(true);
+        await until(() => near() === 'East,North');
+        home.handOver(east, [1, 128, 31]);
+        await until(() => bot.currentRegion.regionName === 'East' && bot.agent.localID === east.avatarID);
+        const first = east.avatarID;
+        east.kill(first);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(bot.agent.localID).toBe(first);
+        expect(bot.clientCommands.agent.getGameObject().ID).toBe(first);
+        east.handOver(home, [255, 128, 26]);
+        await until(() => bot.currentRegion.regionName === 'Home' && bot.agent.localID === home.avatarID);
+        home.handOver(east, [1, 128, 31]);
+        await until(() => bot.currentRegion.regionName === 'East' && bot.agent.localID === east.avatarID);
+        expect(east.avatarID).not.toBe(first);
+        expect(() => bot.currentRegion.objects.getObjectByLocalID(first)).toThrow();
+        expect(bot.currentRegion.objects.getObjectByUUID(bot.agentID()).ID).toBe(east.avatarID);
+    });
+
     it('crosses a border with neighbours off, and leaves the old region', async() =>
     {
         await login();
