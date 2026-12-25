@@ -59,6 +59,8 @@ export class ObjectStoreLite implements IObjectStore
     /** The region these objects are in; without one, wherever the bot is. */
     protected region?: Region;
     private ownID = 0;
+    /** The simulator killed the bot's avatar, and it was kept (killObject). */
+    private ownKilled = false;
     protected objects = new Map<number, GameObject>();
     protected objectsByUUID = new Map<string, number>();
     protected objectsByParent = new Map<number, number[]>();
@@ -435,9 +437,28 @@ export class ObjectStoreLite implements IObjectStore
             this.deleteObject(before);
         }
         this.ownID = localID;
+        if (localID !== before)
+        {
+            this.ownKilled = false;
+            if (localID !== 0 && this.region !== undefined)
+            {
+                const last = this.agent.avatarRegion;
+                this.agent.avatarRegion = this.region;
+                last?.objects.dropLeftAvatar();
+            }
+        }
         if (this.region === undefined || this.agent.currentRegion === this.region)
         {
             this.agent.localID = localID;
+        }
+    }
+
+    /** Removes the bot's avatar if it was killed here and has come up in another region since. */
+    public dropLeftAvatar(): void
+    {
+        if (this.ownKilled && this.ownID !== 0 && this.agent.avatarRegion !== this.region && this.agent.currentRegion !== this.region)
+        {
+            this.deleteObject(this.ownID);
         }
     }
 
@@ -1538,8 +1559,10 @@ export class ObjectStoreLite implements IObjectStore
             const objectID = obj.ID;
             if (objectID !== 0 && objectID === this.ownLocalID && this.region !== undefined)
             {
-                // Never the bot's own avatar, as the viewer: at a border the simulators send such
-                // kills, and nothing brings it back. A new local ID replaces it (setOwnLocalID).
+                // Never the bot's own avatar, as the viewer: nothing would bring it back. It goes when
+                // it has a new local ID (setOwnLocalID), or once it is in another region.
+                this.ownKilled = true;
+                this.dropLeftAvatar();
                 continue;
             }
             if (this.objectCache)

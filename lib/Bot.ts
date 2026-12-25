@@ -594,6 +594,7 @@ export class Bot
             return;
         }
         this._neighbours.adopt(from);
+        from.objects.dropLeftAvatar();
         this._neighbours.leaveFar();
     }
 

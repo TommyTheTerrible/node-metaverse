@@ -47,6 +47,8 @@ export class Agent
     public regionAccess: string;
     public agentAccess: string;
     public currentRegion: Region;
+    /** Where the avatar's object came up last: at a border not always the region the agent is in. */
+    public avatarRegion?: Region;
 
     public openID: {
         'token'?: string,

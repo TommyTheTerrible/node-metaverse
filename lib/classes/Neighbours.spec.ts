@@ -199,6 +199,30 @@ describe('Neighbours', () =>
         expect(bot.currentRegion.objects.getObjectByUUID(bot.agentID()).ID).toBe(east.avatarID);
     });
 
+    it('drops an avatar killed in the region it left, but not one killed where it is about to go', async() =>
+    {
+        await login();
+        bot.neighbours?.setOn(true);
+        await until(() => near() === 'East,North');
+        const from = bot.currentRegion;
+        const left = home.avatarID;
+        home.handOver(east, [1, 128, 31]);
+        await until(() => bot.currentRegion.regionName === 'East' && bot.agent.localID === east.avatarID);
+        expect(from.objects.ownLocalID).toBe(left);
+        home.kill(left);
+        await until(() => from.objects.ownLocalID === 0);
+        expect(bot.agent.localID).toBe(east.avatarID);
+
+        // Home takes it back: its object, and a kill for it, come before we are told to go.
+        home.placeAvatar([255, 128, 26]);
+        const next = home.avatarID;
+        await until(() => from.objects.ownLocalID === next);
+        home.kill(next);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(from.objects.ownLocalID).toBe(next);
+        expect(bot.agent.localID).toBe(east.avatarID);
+    });
+
     it('crosses a border with neighbours off, and leaves the old region', async() =>
     {
         await login();
