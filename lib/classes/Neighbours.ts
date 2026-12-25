@@ -65,6 +65,8 @@ interface Neighbour
 export class Neighbours
 {
     private readonly known = new Map<string, Neighbour>();
+    /** Those we have closed a connection to. */
+    private readonly closed = new Set<string>();
     private readonly subscriptions: Subscription[];
     private readonly timer: NodeJS.Timeout;
     private readonly nearTimer: NodeJS.Timeout;
@@ -319,6 +321,12 @@ export class Neighbours
         return this.bot.agent.cameraCenter;
     }
 
+    private whereabouts(): string
+    {
+        const here = this.bot.currentRegion.regionHandle as Long | undefined;
+        return here === undefined ? 'an unknown place' : `${here.getHighBitsUnsigned() / 256}, ${here.getLowBitsUnsigned() / 256}`;
+    }
+
     private inReach(neighbour: Neighbour): boolean
     {
         const here = this.bot.currentRegion.regionHandle as Long | undefined;
@@ -402,8 +410,12 @@ export class Neighbours
         {
             if (neighbour.region === region)
             {
-                console.error('No connection to a neighbouring region:', e);
-                this.disconnect(neighbour);
+                const { received } = region.circuit.packetStats();
+                console.error(`No connection to the region at ${region.xCoordinate}, ${region.yCoordinate} (we are at ${this.whereabouts()}): ` +
+                    `${e instanceof Error ? e.message : String(e)}; ${received} packets came` +
+                    (this.closed.has(neighbour.handle.toString()) ? '; we closed a connection to it before' : ''));
+                // (Without a CloseCircuit: it hasn't taken us in.)
+                this.disconnect(neighbour, false);
                 neighbour.failedAt = Date.now();
             }
         });
@@ -502,6 +514,7 @@ export class Neighbours
         }
         if (tell)
         {
+            this.closed.add(neighbour.handle.toString());
             region.circuit.sendClose();
         }
         region.clientCommands.shutdown();
