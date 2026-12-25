@@ -231,6 +231,7 @@ export class Bot
     public useCircuit(region: Region): number
     {
         const { circuit } = region;
+        this.answerHandshakes(region);
         const msg: UseCircuitCodeMessage = new UseCircuitCodeMessage();
         msg.CircuitCode = {
             SessionID: circuit.sessionID,
@@ -238,6 +239,32 @@ export class Bot
             Code: circuit.circuitCode
         };
         return circuit.sendMessage(msg, PacketFlags.Reliable);
+    }
+
+    /**
+     * A simulator can shake hands more than once, such as when the bot comes in over a border
+     * after being a child agent there. As the viewer, answer every time: it may send nothing
+     * more until then. The first is answered where the connection is made.
+     */
+    private answerHandshakes(region: Region): void
+    {
+        region.circuit.subscribeToMessages([Message.RegionHandshake], ({ message }) =>
+        {
+            if (region.handshakeFlags === undefined)
+            {
+                return;
+            }
+            region.readHandshake(message as RegionHandshakeMessage);
+            const reply = new RegionHandshakeReplyMessage();
+            reply.AgentData = {
+                AgentID: this.agent.agentID,
+                SessionID: region.circuit.sessionID
+            };
+            reply.RegionInfo = {
+                Flags: region.handshakeFlags
+            };
+            region.circuit.sendMessage(reply, PacketFlags.Reliable);
+        });
     }
 
     /** The answer to a region's handshake, with its object cache opened. */
@@ -274,6 +301,7 @@ export class Bot
         handshakeReply.RegionInfo = {
             Flags: flags
         };
+        region.handshakeFlags = flags;
         return handshakeReply;
     }
 
@@ -616,7 +644,8 @@ export class Bot
         {
             console.error('AgentThrottle not acknowledged', e);
         });
-        this.agent.sendAgentUpdate();
+        // The first one here has to arrive, as the viewer's.
+        this.agent.sendAgentUpdate(PacketFlags.Reliable);
         this.watchCircuit();
         region.requestDetails().catch((e: unknown) =>
         {

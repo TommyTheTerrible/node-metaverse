@@ -1099,6 +1099,9 @@ export class Region
         this.caps = new Caps(this.agent, seedURL, this.clientEvents);
     }
 
+    /** What its handshake was answered with; undefined until it is. */
+    public handshakeFlags?: number;
+
     /** What the region's handshake says of it. */
     public readHandshake(handshake: RegionHandshakeMessage): void
     {

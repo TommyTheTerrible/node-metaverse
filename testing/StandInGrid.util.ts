@@ -92,6 +92,8 @@ export class StandInSim
     /** Has answered its handshake. */
     public child = false;
     public avatarID = 0;
+    /** Our agent has come over a border, and its handshake isn't answered. */
+    private taking = false;
 
     private readonly socket = dgram.createSocket('udp4');
     private client?: { address: string, port: number };
@@ -177,10 +179,23 @@ export class StandInSim
 
     public kill(id: number): void
     {
-        this.objects.delete(id);
+        this.forget(id);
         const msg = new Messages.KillObjectMessage();
         msg.ObjectData = [{ ID: id }];
         this.send(msg);
+    }
+
+    /** What is attached to it goes with it, without a kill of its own. */
+    private forget(id: number): void
+    {
+        this.objects.delete(id);
+        for (const [child, { parent }] of [...this.objects])
+        {
+            if (parent === id)
+            {
+                this.forget(child);
+            }
+        }
     }
 
     /** Our avatar appears here, under a new local ID. */
@@ -393,6 +408,24 @@ export class StandInSim
         this.answer(message);
     }
 
+    private shakeHands(): void
+    {
+        const zero = UUID.zero();
+        const msg = new Messages.RegionHandshakeMessage();
+        const detail = new UUID(TEXTURE);
+        msg.RegionInfo = {
+            RegionFlags: 0, SimAccess: 13, SimName: text(this.name), SimOwner: zero, IsEstateManager: false, WaterHeight: 20, BillableFactor: 1, CacheID: this.regionID,
+            TerrainBase0: zero, TerrainBase1: zero, TerrainBase2: zero, TerrainBase3: zero,
+            TerrainDetail0: detail, TerrainDetail1: detail, TerrainDetail2: detail, TerrainDetail3: detail,
+            TerrainStartHeight00: 10, TerrainStartHeight01: 10, TerrainStartHeight10: 10, TerrainStartHeight11: 10,
+            TerrainHeightRange00: 60, TerrainHeightRange01: 60, TerrainHeightRange10: 60, TerrainHeightRange11: 60
+        };
+        msg.RegionInfo2 = { RegionID: this.regionID };
+        msg.RegionInfo3 = { CPUClassID: 0, CPURatio: 1, ColoName: text(''), ProductSKU: text(''), ProductName: text('') };
+        msg.RegionInfo4 = [];
+        this.send(msg);
+    }
+
     private answer(message: MessageBase): void
     {
         const { agentID, sessionID } = this.grid;
@@ -402,23 +435,16 @@ export class StandInSim
         {
             case Message.UseCircuitCode:
             {
-                const msg = new Messages.RegionHandshakeMessage();
-                const detail = new UUID(TEXTURE);
-                msg.RegionInfo = {
-                    RegionFlags: 0, SimAccess: 13, SimName: text(this.name), SimOwner: zero, IsEstateManager: false, WaterHeight: 20, BillableFactor: 1, CacheID: this.regionID,
-                    TerrainBase0: zero, TerrainBase1: zero, TerrainBase2: zero, TerrainBase3: zero,
-                    TerrainDetail0: detail, TerrainDetail1: detail, TerrainDetail2: detail, TerrainDetail3: detail,
-                    TerrainStartHeight00: 10, TerrainStartHeight01: 10, TerrainStartHeight10: 10, TerrainStartHeight11: 10,
-                    TerrainHeightRange00: 60, TerrainHeightRange01: 60, TerrainHeightRange10: 60, TerrainHeightRange11: 60
-                };
-                msg.RegionInfo2 = { RegionID: this.regionID };
-                msg.RegionInfo3 = { CPUClassID: 0, CPURatio: 1, ColoName: text(''), ProductSKU: text(''), ProductName: text('') };
-                msg.RegionInfo4 = [];
-                this.send(msg);
+                this.shakeHands();
                 break;
             }
             case Message.RegionHandshakeReply:
                 this.child = true;
+                if (this.taking)
+                {
+                    this.taking = false;
+                    this.placeAvatar(this.arrivesAt);
+                }
                 this.sendTerrain();
                 this.sendObjects([...this.objects.values()]);
                 break;
@@ -429,7 +455,16 @@ export class StandInSim
                 msg.Data = { Position: new Vector3(this.arrivesAt), LookAt: new Vector3([1, 0, 0]), RegionHandle: this.handle, Timestamp: 0 };
                 msg.SimData = { ChannelVersion: text('Stand-in') };
                 this.send(msg);
-                this.placeAvatar(this.arrivesAt);
+                if (this.child)
+                {
+                    // Over a border: another handshake, and nothing of our avatar until it is answered.
+                    this.taking = true;
+                    this.shakeHands();
+                }
+                else
+                {
+                    this.placeAvatar(this.arrivesAt);
+                }
                 for (const neighbour of this.neighbours)
                 {
                     this.enable(neighbour);

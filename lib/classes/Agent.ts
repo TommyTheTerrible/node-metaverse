@@ -261,7 +261,10 @@ export class Agent
         {
             clearInterval(this.agentUpdateTimer);
         }
-        this.agentUpdateTimer = setInterval(this.sendAgentUpdate.bind(this), 1000);
+        this.agentUpdateTimer = setInterval(() =>
+        {
+            this.sendAgentUpdate();
+        }, 1000);
     }
 
     public shutdown(): void
@@ -470,7 +473,7 @@ export class Agent
         throw new Error('Unable to get wearables from inventory')
     }
 
-    public sendAgentUpdate(): void
+    public sendAgentUpdate(flags = 0 as PacketFlags): void
     {
         if (!this.currentRegion)
         {
@@ -492,7 +495,7 @@ export class Agent
             ControlFlags: this.controlFlags,
             Flags: AgentFlags.None
         };
-        circuit.sendMessage(agentUpdate, 0 as PacketFlags);
+        circuit.sendMessage(agentUpdate, flags);
     }
 
     private onMessage(packet: Packet): void
