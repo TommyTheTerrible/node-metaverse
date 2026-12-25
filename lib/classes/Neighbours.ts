@@ -111,25 +111,26 @@ export class Neighbours
     public async take(ip: string, port: number): Promise<Region | undefined>
     {
         const neighbour = this.find(ip, port);
-        if (neighbour?.region === undefined)
+        if (neighbour === undefined)
         {
             return undefined;
         }
+        const key = neighbour.handle.toString();
         try
         {
             await neighbour.ready;
         }
         catch (_e: unknown)
         {
-            return undefined;
+            // Not connected: below.
         }
         const region = neighbour.region as Region | undefined;
-        if (region === undefined || this.known.get(neighbour.handle.toString()) !== neighbour)
+        if (this.known.get(key) !== neighbour)
         {
             return undefined;
         }
+        this.known.delete(key);
         neighbour.disableSubscription?.unsubscribe();
-        this.known.delete(neighbour.handle.toString());
         return region;
     }
 

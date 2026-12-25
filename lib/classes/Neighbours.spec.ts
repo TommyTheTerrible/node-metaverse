@@ -85,6 +85,19 @@ describe('Neighbours', () =>
         expect(seen.sort()).toEqual(['+East', '+North']);
     });
 
+    it('is no neighbour of the region it is in after a crossing with neighbours off', async() =>
+    {
+        await login();
+        await until(() => home.count(Message.CompleteAgentMovement) === 1);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        home.handOver(east, [1, 128, 30]);
+        await until(() => bot.currentRegion.regionName === 'East');
+        bot.neighbours?.setOn(true);
+        await until(() => near() === 'Home,North');
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(near()).toBe('Home,North');
+    });
+
     it('ignores the regions around it without the option', async() =>
     {
         await login(BotOptionFlags.None);
