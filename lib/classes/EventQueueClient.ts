@@ -134,14 +134,18 @@ export class EventQueueClient
                                     case 'CrossedRegion':
                                     {
                                         const [to] = event.body.RegionData;
-                                        const [at] = event.body.Info;
+                                        const at = event.body.Info?.[0];
                                         const reached = new BorderReachedEvent();
                                         reached.regionHandle = EventQueueClient.regionHandle(to.RegionHandle);
                                         reached.simIP = new IPAddress(Buffer.from(to.SimIP.toArray()), 0).toString();
                                         reached.simPort = to.SimPort;
                                         reached.seedCapability = String(to.SeedCapability);
-                                        reached.position = new Vector3(at.Position.map(Number));
-                                        reached.lookAt = new Vector3(at.LookAt.map(Number));
+                                        // Where we go matters; the place there comes again when we have moved in.
+                                        if (Array.isArray(at?.Position) && Array.isArray(at.LookAt))
+                                        {
+                                            reached.position = new Vector3(at.Position.map(Number));
+                                            reached.lookAt = new Vector3(at.LookAt.map(Number));
+                                        }
                                         this.clientEvents.onBorderReached.next(reached);
                                         break;
                                     }

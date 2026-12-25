@@ -25,9 +25,9 @@ export class BorderReachedEvent
     public simIP: string;
     public simPort: number;
     public seedCapability: string;
-    /** Where it is in the new region, and the way it looks. */
-    public position: Vector3;
-    public lookAt: Vector3;
+    /** Where it is in the new region, and the way it looks, if the simulator said. */
+    public position?: Vector3;
+    public lookAt?: Vector3;
 }
 
 /** A region around the bot's: connected (its name, handle and terrain settings are known), or gone. */
