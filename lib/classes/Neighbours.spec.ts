@@ -5,6 +5,7 @@ import { Message } from '../enums/Message';
 import type { NeighbourRegionEvent, RegionCrossedEvent } from '../events/NeighbourEvents';
 import type { RegionArrivedEvent } from '../events/RegionArrivedEvent';
 import { LoginParameters } from './LoginParameters';
+import type { AgentThrottleMessage } from './messages/AgentThrottle';
 import type { AgentUpdateMessage } from './messages/AgentUpdate';
 import type { StandInSim } from '../../testing/StandInGrid.util';
 import { StandInGrid } from '../../testing/StandInGrid.util';
@@ -25,6 +26,13 @@ describe('Neighbours', () =>
         expect(what()).toBe(true);
     }, { timeout: 8000, interval: 10 });
     const near = (): string => (bot.neighbours?.regions ?? []).map((r) => r.regionName).sort().join(',');
+
+    const move = (sim: StandInSim, position: [number, number, number]): void =>
+    {
+        const avatar = sim.objects.get(sim.avatarID)!;
+        avatar.position = position;
+        sim.sendObjects([avatar]);
+    };
 
     const login = async(options = BotOptionFlags.Neighbours): Promise<void> =>
     {
@@ -75,20 +83,23 @@ describe('Neighbours', () =>
         vi.restoreAllMocks();
     });
 
-    it('tells of no neighbour until asked: those it touches are only told that it is there', async() =>
+    it('is known while off to the regions it is near, without telling of them', async() =>
     {
-        const corner = await grid.addSim('Corner', 1002, 1000);
-        home.neighbours = [east, north, corner];
+        const quiet = (): string => bot.neighbours!.quiet.map((r) => r.regionName).sort().join(',');
         await login();
-        await until(() => east.count(Message.UseCircuitCode) === 1 && north.count(Message.UseCircuitCode) === 1);
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        expect([east.child, north.child, near(), seen.length]).toEqual([false, false, '', 0]);
-        home.neighbours = [east, north];
+        // In the middle of the region
+        await new Promise((resolve) => setTimeout(resolve, 1300));
+        expect([east.heard.length, north.heard.length, quiet()]).toEqual([0, 0, '']);
+        move(home, [200, 128, 26]);
+        await until(() => quiet() === 'East');
+        expect([north.heard.length, east.child, near(), seen.length]).toEqual([0, false, '', 0]);
+        move(home, [100, 250, 26]);
+        await until(() => quiet() === 'East,North');
         bot.neighbours?.setOn(true);
-        await until(() => near() === 'Corner,East,North');
-        expect(seen.sort()).toEqual(['+Corner', '+East', '+North']);
-        expect([east, north, corner].map((s) => s.count(Message.UseCircuitCode))).toEqual([1, 1, 1]);
-    });
+        await until(() => near() === 'East,North');
+        expect(seen.sort()).toEqual(['+East', '+North']);
+        expect([east, north].map((sim) => sim.count(Message.UseCircuitCode))).toEqual([1, 1]);
+    }, 10000);
 
     it('is no neighbour of the region it is in after a crossing with neighbours off', async() =>
     {
@@ -228,6 +239,7 @@ describe('Neighbours', () =>
     it('crosses a border and back with neighbours off, and shows only the region it is in', async() =>
     {
         await login();
+        move(home, [250, 128, 26]);
         await until(() => east.count(Message.UseCircuitCode) === 1);
         const crossed: RegionCrossedEvent[] = [];
         bot.clientEvents.onRegionCrossed.subscribe((e) => crossed.push(e));
@@ -247,6 +259,29 @@ describe('Neighbours', () =>
         expect(east.count(Message.UseCircuitCode)).toBe(1);
     });
 
+    it('has the region it left stop sending after a while with neighbours off, and can still go back', async() =>
+    {
+        await login();
+        move(home, [250, 128, 26]);
+        await until(() => east.count(Message.UseCircuitCode) === 1);
+        const quiet = (): string => bot.neighbours!.quiet.map((r) => `${r.regionName}${r.handshakeFlags === undefined ? '' : ' sends'}`).sort().join(',');
+        const later = (minutes: number): void => (bot.neighbours as unknown as { quieten(now: number): void }).quieten(Date.now() + minutes * 60000);
+        home.handOver(east, [1, 128, 31]);
+        await until(() => bot.agent.localID === east.avatarID && quiet() === 'Home sends');
+        later(9);
+        expect(quiet()).toBe('Home sends');
+        const throttles = home.count(Message.AgentThrottle);
+        later(11);
+        later(12);
+        await until(() => home.count(Message.AgentThrottle) === throttles + 1);
+        const asked = home.heard.filter((m) => m.id === Message.AgentThrottle).at(-1) as AgentThrottleMessage;
+        expect([0, 4, 8, 12, 16, 20, 24].reduce((sum, at) => sum + asked.Throttle.Throttles.readFloatLE(at), 0)).toBeCloseTo(8000, 0);
+        east.handOver(home, [255, 128, 26]);
+        await until(() => bot.currentRegion.regionName === 'Home' && bot.agent.localID === home.avatarID);
+        await until(() => home.count(Message.AgentThrottle) === throttles + 2);
+        expect([Message.UseCircuitCode, Message.CloseCircuit].map((id) => home.count(id))).toEqual([1, 0]);
+    });
+
     it('leaves a neighbour its simulator disables, and one that is turned off', async() =>
     {
         await login();
@@ -256,7 +291,12 @@ describe('Neighbours', () =>
         await until(() => near() === 'East');
         bot.neighbours?.setOn(false);
         expect(near()).toBe('');
-        await until(() => east.count(Message.CloseCircuit) === 1);
+        // The connection stays: a simulator may not take the bot back once it is closed.
+        await until(() => east.count(Message.AgentThrottle) === 1);
+        expect(east.count(Message.CloseCircuit)).toBe(0);
+        bot.neighbours?.setOn(true);
+        await until(() => near() === 'East' && east.count(Message.AgentThrottle) === 2);
+        expect(east.count(Message.UseCircuitCode)).toBe(1);
         expect(north.count(Message.CloseCircuit)).toBe(0);
     });
 

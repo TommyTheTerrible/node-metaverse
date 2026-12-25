@@ -13,8 +13,18 @@ import { Region } from './Region';
 /** A neighbour that has sent nothing for this long is gone (the viewer gives a circuit 100 s). */
 const SILENT_MS = 100000;
 const CHECK_MS = 5000;
-/** The size of a region (m): one whose corner is this near is beside the bot's. */
-const TOUCHING_M = 256;
+/** While off, the region the bot left goes on sending for this long, in case it goes straight back. */
+const LEFT_MS = 10 * 60000;
+/** What a region that isn't shown may send from then on (bits per second). */
+const HUSHED_BPS = 8000;
+/** While off, a region near the bot that couldn't be reached is tried again this long after the last try. */
+const RETRY_MS = 120000;
+/** The size of a region (m). */
+const REGION_M = 256;
+/** While off, the bot connects to a region when it first comes this near to it (m). */
+const NEAR_M = 64;
+/** How often that is looked at (ms). */
+const NEAR_CHECK_MS = 1000;
 /** Neighbours whose corner is further than this from the bot's region are left after a move (m). */
 const REACH_M = 768;
 
@@ -31,17 +41,25 @@ interface Neighbour
     /** Not answered yet: until then its simulator sends nothing of what is there. */
     handshake?: RegionHandshakeMessage;
     announced: boolean;
+    /** The bot left it then, and it still sends though it isn't shown. */
+    leftAt?: number;
+    /** Asked to send next to nothing (HUSHED_BPS). */
+    hushed?: boolean;
     disableSubscription?: Subscription;
     received: number;
     heardAt: number;
+    /** When it last couldn't be reached. */
+    failedAt: number;
 }
 
 /**
  * The regions around the bot's (BotOptionFlags.Neighbours). The simulator says which there
  * are; with `setOn(true)` the bot connects to them as the viewer does (a child agent), and
  * each has its own Region, with its circuit, objects, terrain and commands. While off it is
- * connected to those beside it all the same, without telling of them and without answering
- * their handshake: a simulator lets the bot over a border only when the next one knows it. When the bot
+ * connected to those it has come near the border of all the same, without telling of them and
+ * without answering their handshake: a simulator lets the bot over a border only when the next
+ * one knows it. Such a connection isn't closed while the region is around, as its simulator may
+ * not take the bot back: one that was shown before is asked to send next to nothing. When the bot
  * crosses a border, the region it goes to is taken from here and the one it leaves is added.
  */
 export class Neighbours
@@ -49,6 +67,7 @@ export class Neighbours
     private readonly known = new Map<string, Neighbour>();
     private readonly subscriptions: Subscription[];
     private readonly timer: NodeJS.Timeout;
+    private readonly nearTimer: NodeJS.Timeout;
     private on = false;
 
     public constructor(private readonly bot: Bot)
@@ -69,6 +88,11 @@ export class Neighbours
             this.dropSilent();
         }, CHECK_MS);
         this.timer.unref();
+        this.nearTimer = setInterval(() =>
+        {
+            this.quieten();
+        }, NEAR_CHECK_MS);
+        this.nearTimer.unref();
     }
 
     /** Connected neighbours, whose handshake is complete. */
@@ -85,12 +109,26 @@ export class Neighbours
         return regions;
     }
 
+    /** Regions that we are connected to without telling of them, while off. */
+    public get quiet(): Region[]
+    {
+        const regions: Region[] = [];
+        for (const { region, announced, handshake, leftAt, hushed } of this.known.values())
+        {
+            if (region !== undefined && !announced && (handshake !== undefined || leftAt !== undefined || hushed))
+            {
+                regions.push(region);
+            }
+        }
+        return regions;
+    }
+
     public get isOn(): boolean
     {
         return this.on;
     }
 
-    /** Connect to the regions around the bot's, or leave them. Those we are told of while off are remembered. */
+    /** Connect to the regions around the bot's and tell of them, or no longer. Those we are told of while off are remembered. */
     public setOn(on: boolean): void
     {
         if (this.on === on)
@@ -100,9 +138,10 @@ export class Neighbours
         this.on = on;
         for (const neighbour of this.known.values())
         {
-            if (!on)
+            if (!on && neighbour.announced && neighbour.region !== undefined)
             {
-                this.disconnect(neighbour);
+                this.announce(neighbour, neighbour.region, false);
+                this.hush(neighbour, neighbour.region);
             }
             this.settle(neighbour);
         }
@@ -137,7 +176,7 @@ export class Neighbours
         {
             try
             {
-                await this.answer(neighbour, region);
+                await this.answer(neighbour, region, true);
             }
             catch (_e: unknown)
             {
@@ -158,11 +197,11 @@ export class Neighbours
     {
         const { ipAddress: ip, port } = region.circuit;
         const neighbour: Neighbour = {
-            handle: region.regionHandle, ip, port, region, ready: Promise.resolve(), announced: true, received: 0, heardAt: Date.now()
+            handle: region.regionHandle, ip, port, region, ready: Promise.resolve(), announced: true, received: 0, heardAt: Date.now(), failedAt: 0
         };
         this.known.set(region.regionHandle.toString(), neighbour);
         this.watch(neighbour, region);
-        if (!this.inReach(neighbour, this.on ? REACH_M : TOUCHING_M))
+        if (!this.inReach(neighbour))
         {
             this.disconnect(neighbour);
         }
@@ -170,6 +209,7 @@ export class Neighbours
         {
             // The connection stays, for the way back.
             this.announce(neighbour, region, false);
+            neighbour.leftAt = Date.now();
         }
     }
 
@@ -193,6 +233,7 @@ export class Neighbours
     public shutdown(): void
     {
         clearInterval(this.timer);
+        clearInterval(this.nearTimer);
         for (const subscription of this.subscriptions)
         {
             subscription.unsubscribe();
@@ -216,20 +257,69 @@ export class Neighbours
         return undefined;
     }
 
-    /** Connected as it should be: all of them while on, else only those beside the bot's region. */
+    /** Connects to it if it should be: all of them while on, else only those near the bot. */
     private settle(neighbour: Neighbour): void
     {
-        if (this.on || this.inReach(neighbour, TOUCHING_M))
+        if (this.on || (neighbour.region === undefined && this.distance(neighbour) <= NEAR_M && Date.now() - neighbour.failedAt > RETRY_MS))
         {
             this.connect(neighbour);
         }
-        else
-        {
-            this.disconnect(neighbour);
-        }
     }
 
-    private inReach(neighbour: Neighbour, reach = REACH_M): boolean
+    /** It isn't shown any more, but the connection stays. */
+    private hush(neighbour: Neighbour, region: Region): void
+    {
+        neighbour.leftAt = undefined;
+        neighbour.hushed = true;
+        this.throttle(region, HUSHED_BPS);
+    }
+
+    private throttle(region: Region, bandwidth: number): void
+    {
+        region.clientCommands.network.setBandwidth(bandwidth, this.bot.bandwidthShares).catch((e: unknown) =>
+        {
+            console.error('AgentThrottle not acknowledged by a neighbouring region', e);
+        });
+    }
+
+    /** How far the bot is from a region (m, along the axis where it is further). */
+    private distance(neighbour: Neighbour): number
+    {
+        const region = this.bot.currentRegion;
+        const here = region.regionHandle as Long | undefined;
+        if (here === undefined)
+        {
+            return Infinity;
+        }
+        const { x, y } = this.place(region);
+        const west = neighbour.handle.getHighBitsUnsigned() - here.getHighBitsUnsigned();
+        const south = neighbour.handle.getLowBitsUnsigned() - here.getLowBitsUnsigned();
+        return Math.max(west - x, x - west - REGION_M, south - y, y - south - REGION_M, 0);
+    }
+
+    /** Where the bot is in its region: its avatar, or what it sits on; its camera until those are here. */
+    private place(region: Region): { x: number, y: number }
+    {
+        try
+        {
+            let object = region.objects.getObjectByLocalID(region.objects.ownLocalID);
+            for (let depth = 0; object.ParentID !== undefined && object.ParentID !== 0 && depth < 4; depth++)
+            {
+                object = region.objects.getObjectByLocalID(object.ParentID);
+            }
+            if (object.Position !== undefined)
+            {
+                return object.Position;
+            }
+        }
+        catch (_e: unknown)
+        {
+            // Not here yet.
+        }
+        return this.bot.agent.cameraCenter;
+    }
+
+    private inReach(neighbour: Neighbour): boolean
     {
         const here = this.bot.currentRegion.regionHandle as Long | undefined;
         if (here === undefined)
@@ -238,7 +328,7 @@ export class Neighbours
         }
         const x = neighbour.handle.getHighBitsUnsigned() - here.getHighBitsUnsigned();
         const y = neighbour.handle.getLowBitsUnsigned() - here.getLowBitsUnsigned();
-        return Math.max(Math.abs(x), Math.abs(y)) <= reach;
+        return Math.max(Math.abs(x), Math.abs(y)) <= REACH_M;
     }
 
     private enabled(event: SimulatorEnabledEvent): void
@@ -260,7 +350,7 @@ export class Neighbours
             this.disconnect(before);
         }
         const neighbour: Neighbour = {
-            handle: event.regionHandle, ip: event.simIP, port: event.simPort, announced: false, received: 0, heardAt: 0
+            handle: event.regionHandle, ip: event.simIP, port: event.simPort, announced: false, received: 0, heardAt: 0, failedAt: 0
         };
         this.known.set(key, neighbour);
         this.settle(neighbour);
@@ -314,6 +404,7 @@ export class Neighbours
             {
                 console.error('No connection to a neighbouring region:', e);
                 this.disconnect(neighbour);
+                neighbour.failedAt = Date.now();
             }
         });
     }
@@ -334,7 +425,7 @@ export class Neighbours
     }
 
     /** Answers its handshake, if it hasn't been: its simulator starts sending. While on, tells that it is there. */
-    private async answer(neighbour: Neighbour, region: Region): Promise<void>
+    private async answer(neighbour: Neighbour, region: Region, going = false): Promise<void>
     {
         if (neighbour.region !== region)
         {
@@ -350,9 +441,22 @@ export class Neighbours
             {
                 throw new Error('Left before the handshake was answered');
             }
+            if (!this.on && !going)
+            {
+                // Turned off meanwhile.
+                neighbour.handshake = handshake;
+                region.handshakeFlags = undefined;
+                return;
+            }
         }
         if (this.on && !neighbour.announced)
         {
+            neighbour.leftAt = undefined;
+            if (neighbour.hushed)
+            {
+                neighbour.hushed = undefined;
+                this.throttle(region, this.bot.bandwidth);
+            }
             this.announce(neighbour, region, true);
         }
         if (reply !== undefined)
@@ -385,6 +489,8 @@ export class Neighbours
         neighbour.region = undefined;
         neighbour.ready = undefined;
         neighbour.handshake = undefined;
+        neighbour.leftAt = undefined;
+        neighbour.hushed = undefined;
         neighbour.announced = false;
         if (region === undefined)
         {
@@ -409,6 +515,26 @@ export class Neighbours
         event.region = region;
         event.connected = connected;
         this.bot.clientEvents.onNeighbourRegion.next(event);
+    }
+
+    /**
+     * While off: a region left a while ago is asked to stop sending; and the bot may have come near
+     * another border.
+     */
+    private quieten(now = Date.now()): void
+    {
+        if (this.on)
+        {
+            return;
+        }
+        for (const neighbour of this.known.values())
+        {
+            if (neighbour.region !== undefined && neighbour.leftAt !== undefined && now - neighbour.leftAt > LEFT_MS)
+            {
+                this.hush(neighbour, neighbour.region);
+            }
+            this.settle(neighbour);
+        }
     }
 
     private dropSilent(): void
