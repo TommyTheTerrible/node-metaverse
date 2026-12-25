@@ -7,11 +7,14 @@ import type { AgentCommunicationEvent, SimulatorEnabledEvent } from '../events/N
 import { NeighbourRegionEvent } from '../events/NeighbourEvents';
 import { ClientCommands } from './ClientCommands';
 import type { RegionHandshakeMessage } from './messages/RegionHandshake';
+import type { RegionHandshakeReplyMessage } from './messages/RegionHandshakeReply';
 import { Region } from './Region';
 
 /** A neighbour that has sent nothing for this long is gone (the viewer gives a circuit 100 s). */
 const SILENT_MS = 100000;
 const CHECK_MS = 5000;
+/** The size of a region (m): one whose corner is this near is beside the bot's. */
+const TOUCHING_M = 256;
 /** Neighbours whose corner is further than this from the bot's region are left after a move (m). */
 const REACH_M = 768;
 
@@ -23,8 +26,10 @@ interface Neighbour
     port: number;
     seedCapability?: string;
     region?: Region;
-    /** The region's handshake is answered (rejects when it couldn't be reached). */
+    /** The region has shaken hands (rejects when it couldn't be reached), and is answered if it is to be shown. */
     ready?: Promise<void>;
+    /** Not answered yet: until then its simulator sends nothing of what is there. */
+    handshake?: RegionHandshakeMessage;
     announced: boolean;
     disableSubscription?: Subscription;
     received: number;
@@ -34,7 +39,9 @@ interface Neighbour
 /**
  * The regions around the bot's (BotOptionFlags.Neighbours). The simulator says which there
  * are; with `setOn(true)` the bot connects to them as the viewer does (a child agent), and
- * each has its own Region, with its circuit, objects, terrain and commands. When the bot
+ * each has its own Region, with its circuit, objects, terrain and commands. While off it is
+ * connected to those beside it all the same, without telling of them and without answering
+ * their handshake: a simulator lets the bot over a border only when the next one knows it. When the bot
  * crosses a border, the region it goes to is taken from here and the one it leaves is added.
  */
 export class Neighbours
@@ -93,14 +100,11 @@ export class Neighbours
         this.on = on;
         for (const neighbour of this.known.values())
         {
-            if (on)
-            {
-                this.connect(neighbour);
-            }
-            else
+            if (!on)
             {
                 this.disconnect(neighbour);
             }
+            this.settle(neighbour);
         }
     }
 
@@ -129,6 +133,21 @@ export class Neighbours
         {
             return undefined;
         }
+        if (region !== undefined)
+        {
+            try
+            {
+                await this.answer(neighbour, region);
+            }
+            catch (_e: unknown)
+            {
+                // Left meanwhile: below.
+            }
+            if (this.known.get(key) !== neighbour || neighbour.region !== region)
+            {
+                return undefined;
+            }
+        }
         this.known.delete(key);
         neighbour.disableSubscription?.unsubscribe();
         return region;
@@ -143,9 +162,14 @@ export class Neighbours
         };
         this.known.set(region.regionHandle.toString(), neighbour);
         this.watch(neighbour, region);
-        if (!this.on || !this.inReach(neighbour))
+        if (!this.inReach(neighbour, this.on ? REACH_M : TOUCHING_M))
         {
             this.disconnect(neighbour);
+        }
+        else if (!this.on)
+        {
+            // The connection stays, for the way back.
+            this.announce(neighbour, region, false);
         }
     }
 
@@ -158,6 +182,10 @@ export class Neighbours
             {
                 this.disconnect(neighbour);
                 this.known.delete(key);
+            }
+            else
+            {
+                this.settle(neighbour);
             }
         }
     }
@@ -188,7 +216,20 @@ export class Neighbours
         return undefined;
     }
 
-    private inReach(neighbour: Neighbour): boolean
+    /** Connected as it should be: all of them while on, else only those beside the bot's region. */
+    private settle(neighbour: Neighbour): void
+    {
+        if (this.on || this.inReach(neighbour, TOUCHING_M))
+        {
+            this.connect(neighbour);
+        }
+        else
+        {
+            this.disconnect(neighbour);
+        }
+    }
+
+    private inReach(neighbour: Neighbour, reach = REACH_M): boolean
     {
         const here = this.bot.currentRegion.regionHandle as Long | undefined;
         if (here === undefined)
@@ -197,7 +238,7 @@ export class Neighbours
         }
         const x = neighbour.handle.getHighBitsUnsigned() - here.getHighBitsUnsigned();
         const y = neighbour.handle.getLowBitsUnsigned() - here.getLowBitsUnsigned();
-        return Math.max(Math.abs(x), Math.abs(y)) <= REACH_M;
+        return Math.max(Math.abs(x), Math.abs(y)) <= reach;
     }
 
     private enabled(event: SimulatorEnabledEvent): void
@@ -222,10 +263,7 @@ export class Neighbours
             handle: event.regionHandle, ip: event.simIP, port: event.simPort, announced: false, received: 0, heardAt: 0
         };
         this.known.set(key, neighbour);
-        if (this.on)
-        {
-            this.connect(neighbour);
-        }
+        this.settle(neighbour);
     }
 
     private established(event: AgentCommunicationEvent): void
@@ -243,6 +281,12 @@ export class Neighbours
     {
         if (neighbour.region !== undefined)
         {
+            if (this.on && !neighbour.announced)
+            {
+                // Connected while off, and not told of yet.
+                const known = neighbour.region;
+                this.await(neighbour, known, Promise.resolve(neighbour.ready).then(async() => this.answer(neighbour, known)));
+            }
             return;
         }
         const region = this.bot.newRegion(neighbour.ip, neighbour.port);
@@ -258,8 +302,13 @@ export class Neighbours
         {
             region.activateCaps(neighbour.seedCapability);
         }
-        neighbour.ready = this.shakeHands(neighbour, region);
-        neighbour.ready.catch((e: unknown) =>
+        this.await(neighbour, region, this.shakeHands(neighbour, region));
+    }
+
+    private await(neighbour: Neighbour, region: Region, ready: Promise<void>): void
+    {
+        neighbour.ready = ready;
+        ready.catch((e: unknown) =>
         {
             if (neighbour.region === region)
             {
@@ -276,15 +325,40 @@ export class Neighbours
         this.watch(neighbour, region);
         const shaken = circuit.waitForMessage<RegionHandshakeMessage>(Message.RegionHandshake, 60000);
         this.bot.useCircuit(region);
-        const handshake = await shaken;
-        region.readHandshake(handshake);
-        const reply = await this.bot.handshakeReply(region, handshake);
+        neighbour.handshake = await shaken;
+        region.readHandshake(neighbour.handshake);
+        if (this.on)
+        {
+            await this.answer(neighbour, region);
+        }
+    }
+
+    /** Answers its handshake, if it hasn't been: its simulator starts sending. While on, tells that it is there. */
+    private async answer(neighbour: Neighbour, region: Region): Promise<void>
+    {
         if (neighbour.region !== region)
         {
             throw new Error('Left before the handshake was answered');
         }
-        this.announce(neighbour, region, true);
-        circuit.sendMessage(reply, PacketFlags.Reliable);
+        const { handshake } = neighbour;
+        let reply: RegionHandshakeReplyMessage | undefined = undefined;
+        if (handshake !== undefined)
+        {
+            neighbour.handshake = undefined;
+            reply = await this.bot.handshakeReply(region, handshake);
+            if (neighbour.region !== region)
+            {
+                throw new Error('Left before the handshake was answered');
+            }
+        }
+        if (this.on && !neighbour.announced)
+        {
+            this.announce(neighbour, region, true);
+        }
+        if (reply !== undefined)
+        {
+            region.circuit.sendMessage(reply, PacketFlags.Reliable);
+        }
     }
 
     private watch(neighbour: Neighbour, region: Region): void
@@ -310,6 +384,7 @@ export class Neighbours
         neighbour.disableSubscription = undefined;
         neighbour.region = undefined;
         neighbour.ready = undefined;
+        neighbour.handshake = undefined;
         neighbour.announced = false;
         if (region === undefined)
         {

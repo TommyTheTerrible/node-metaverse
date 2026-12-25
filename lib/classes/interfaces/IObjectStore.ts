@@ -9,7 +9,7 @@ export interface IObjectStore
     rtree?: RBush3D;
     /** The local ID of the bot's own avatar in this store's region; 0 while it isn't there. */
     readonly ownLocalID: number;
-    /** Removes the bot's avatar if it was killed here and has come up in another region since. */
+    /** Removes the bot's avatar if it has come up in another region since. */
     dropLeftAvatar: () => void;
     populateChildren: (obj: GameObject) => void;
     getObjectsByParent: (parentID: number) => GameObject[];

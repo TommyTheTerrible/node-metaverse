@@ -75,14 +75,19 @@ describe('Neighbours', () =>
         vi.restoreAllMocks();
     });
 
-    it('connects to no neighbour until asked', async() =>
+    it('tells of no neighbour until asked: those it touches are only told that it is there', async() =>
     {
+        const corner = await grid.addSim('Corner', 1002, 1000);
+        home.neighbours = [east, north, corner];
         await login();
+        await until(() => east.count(Message.UseCircuitCode) === 1 && north.count(Message.UseCircuitCode) === 1);
         await new Promise((resolve) => setTimeout(resolve, 200));
-        expect(east.heard.length).toBe(0);
+        expect([east.child, north.child, near(), seen.length]).toEqual([false, false, '', 0]);
+        home.neighbours = [east, north];
         bot.neighbours?.setOn(true);
-        await until(() => near() === 'East,North');
-        expect(seen.sort()).toEqual(['+East', '+North']);
+        await until(() => near() === 'Corner,East,North');
+        expect(seen.sort()).toEqual(['+Corner', '+East', '+North']);
+        expect([east, north, corner].map((s) => s.count(Message.UseCircuitCode))).toEqual([1, 1, 1]);
     });
 
     it('is no neighbour of the region it is in after a crossing with neighbours off', async() =>
@@ -199,17 +204,14 @@ describe('Neighbours', () =>
         expect(bot.currentRegion.objects.getObjectByUUID(bot.agentID()).ID).toBe(east.avatarID);
     });
 
-    it('drops an avatar killed in the region it left, but not one killed where it is about to go', async() =>
+    it('drops its avatar in the region it left, but not one killed where it is about to go', async() =>
     {
         await login();
         bot.neighbours?.setOn(true);
         await until(() => near() === 'East,North');
         const from = bot.currentRegion;
-        const left = home.avatarID;
         home.handOver(east, [1, 128, 31]);
         await until(() => bot.currentRegion.regionName === 'East' && bot.agent.localID === east.avatarID);
-        expect(from.objects.ownLocalID).toBe(left);
-        home.kill(left);
         await until(() => from.objects.ownLocalID === 0);
         expect(bot.agent.localID).toBe(east.avatarID);
 
@@ -223,9 +225,10 @@ describe('Neighbours', () =>
         expect(bot.agent.localID).toBe(east.avatarID);
     });
 
-    it('crosses a border with neighbours off, and leaves the old region', async() =>
+    it('crosses a border and back with neighbours off, and shows only the region it is in', async() =>
     {
         await login();
+        await until(() => east.count(Message.UseCircuitCode) === 1);
         const crossed: RegionCrossedEvent[] = [];
         bot.clientEvents.onRegionCrossed.subscribe((e) => crossed.push(e));
         home.handOver(east, [1, 128, 31]);
@@ -233,7 +236,15 @@ describe('Neighbours', () =>
         expect(bot.currentRegion.regionName).toBe('East');
         expect(near()).toBe('');
         expect(seen).toEqual(['-Home']);
-        await until(() => home.count(Message.CloseCircuit) === 1 && bot.agent.localID === east.avatarID);
+        await until(() => bot.agent.localID === east.avatarID);
+        expect(east.child).toBe(true);
+        east.handOver(home, [255, 128, 26]);
+        await until(() => crossed.length === 2 && bot.agent.localID === home.avatarID);
+        expect(seen).toEqual(['-Home', '-East']);
+        expect([home, east].map((s) => [s.count(Message.UseCircuitCode), s.count(Message.CloseCircuit)])).toEqual([[1, 0], [1, 0]]);
+        bot.neighbours?.setOn(true);
+        await until(() => near() === 'East,North');
+        expect(east.count(Message.UseCircuitCode)).toBe(1);
     });
 
     it('leaves a neighbour its simulator disables, and one that is turned off', async() =>
