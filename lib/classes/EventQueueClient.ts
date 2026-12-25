@@ -23,6 +23,7 @@ import * as LLSD from '@caspertech/llsd';
 import type { CancelableRequest, Response as GotResponse } from 'got';
 import got from 'got';
 import { Long } from './LongUtil';
+import { AgentCommunicationEvent, BorderReachedEvent, SimulatorEnabledEvent } from '../events/NeighbourEvents';
 
 export class EventQueueClient
 {
@@ -95,7 +96,7 @@ export class EventQueueClient
                                 switch (event.message)
                                 {
                                     case 'EnableSimulator':
-
+                                    {
                                         /*
                                             {
                                                 "body": {
@@ -110,8 +111,40 @@ export class EventQueueClient
                                                 "message": "EnableSimulator"
                                             }
                                         */
-
+                                        for (const info of event.body.SimulatorInfo)
+                                        {
+                                            const enabled = new SimulatorEnabledEvent();
+                                            enabled.regionHandle = EventQueueClient.regionHandle(info.Handle);
+                                            enabled.simIP = new IPAddress(Buffer.from(info.IP.toArray()), 0).toString();
+                                            enabled.simPort = info.Port;
+                                            this.clientEvents.onSimulatorEnabled.next(enabled);
+                                        }
                                         break;
+                                    }
+                                    case 'EstablishAgentCommunication':
+                                    {
+                                        const [ip, port] = String(event.body['sim-ip-and-port']).split(':');
+                                        const established = new AgentCommunicationEvent();
+                                        established.simIP = ip;
+                                        established.simPort = parseInt(port, 10);
+                                        established.seedCapability = String(event.body['seed-capability']);
+                                        this.clientEvents.onAgentCommunication.next(established);
+                                        break;
+                                    }
+                                    case 'CrossedRegion':
+                                    {
+                                        const [to] = event.body.RegionData;
+                                        const [at] = event.body.Info;
+                                        const reached = new BorderReachedEvent();
+                                        reached.regionHandle = EventQueueClient.regionHandle(to.RegionHandle);
+                                        reached.simIP = new IPAddress(Buffer.from(to.SimIP.toArray()), 0).toString();
+                                        reached.simPort = to.SimPort;
+                                        reached.seedCapability = String(to.SeedCapability);
+                                        reached.position = new Vector3(at.Position.map(Number));
+                                        reached.lookAt = new Vector3(at.LookAt.map(Number));
+                                        this.clientEvents.onBorderReached.next(reached);
+                                        break;
+                                    }
                                     case 'BulkUpdateInventory':
                                     {
                                         const body = event.body;
@@ -580,6 +613,13 @@ export class EventQueueClient
             }
         });
     }
+    /** A region handle as the event queue has it: 8 bytes, the most significant first (x, then y, in metres). */
+    private static regionHandle(binary: { toArray: () => number[] }): Long
+    {
+        const bytes = Buffer.from(binary.toArray());
+        return new Long(bytes.readInt32BE(4), bytes.readInt32BE(0));
+    }
+
     public async request(url: string, data: string, contentType: string): Promise<string>
     {
         let req: CancelableRequest<GotResponse<string>> | undefined = undefined;

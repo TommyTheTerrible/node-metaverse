@@ -150,6 +150,11 @@ export class Caps
         this.active = true;
         this.requestPost(seedURL, LLSD.LLSD.formatXML(req), 'application/llsd+xml').then((resp: ICapResponse) =>
         {
+            if (!this.active)
+            {
+                // Left the region meanwhile
+                return;
+            }
             this.capabilities = LLSD.LLSD.parseXML(resp.body);
             this.gotSeedCap = true;
             this.onGotSeedCap.next();
@@ -549,7 +554,10 @@ export class Caps
         this.onGotSeedCap.complete();
         if (this.eventQueueClient)
         {
-            void this.eventQueueClient.shutdown();
+            this.eventQueueClient.shutdown().catch((_e: unknown) =>
+            {
+                // The simulator has gone already
+            });
         }
         this.active = false;
     }

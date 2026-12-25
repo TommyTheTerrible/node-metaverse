@@ -225,6 +225,8 @@ export class Agent
         {
             this.animSubscription.unsubscribe();
         }
+        // Each region has its own local ID for our avatar.
+        this.localID = region.objects.ownLocalID;
         this.currentRegion = region;
         this.animSubscription = this.currentRegion.circuit.subscribeToMessages([
             Message.AvatarAnimation,
@@ -539,7 +541,7 @@ export class Agent
                 fld.parentID = newFolder.ParentID;
                 evt.folderData.push(fld);
             }
-            this.clientEvents.onBulkUpdateInventoryEvent.next(evt);
+            (this.currentRegion.clientEvents ?? this.clientEvents).onBulkUpdateInventoryEvent.next(evt);
         }
         else if (packet.message.id === Message.AvatarAnimation)
         {

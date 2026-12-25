@@ -13,7 +13,7 @@ export class IPAddress
             {
                 if (pos !== undefined)
                 {
-                    const bytes = buf.subarray(pos, 4);
+                    const bytes = buf.subarray(pos, pos + 4);
                     this.ip = ipaddr.fromByteArray(Array.from(bytes));
                 }
                 else if (typeof buf === 'string')

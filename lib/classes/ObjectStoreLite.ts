@@ -8,6 +8,7 @@ import type { ObjectUpdateCompressedMessage } from './messages/ObjectUpdateCompr
 import type { ImprovedTerseObjectUpdateMessage } from './messages/ImprovedTerseObjectUpdate';
 import { RequestMultipleObjectsMessage } from './messages/RequestMultipleObjects';
 import type { Agent } from './Agent';
+import type { Region } from './Region';
 import { UUID } from './UUID';
 import { Utils } from './Utils';
 import type { ClientEvents } from './ClientEvents';
@@ -55,6 +56,9 @@ export class ObjectStoreLite implements IObjectStore
 
     protected circuit?: Circuit;
     protected agent: Agent;
+    /** The region these objects are in; without one, wherever the bot is. */
+    protected region?: Region;
+    private ownID = 0;
     protected objects = new Map<number, GameObject>();
     protected objectsByUUID = new Map<string, number>();
     protected objectsByParent = new Map<number, number[]>();
@@ -102,9 +106,13 @@ export class ObjectStoreLite implements IObjectStore
     private readonly blacklist: Map<number, Date> = new Map<number, Date>();
     private readonly pendingResolves: Set<number> = new Set<number>();
 
-    public constructor(circuit: Circuit, agent: Agent, clientEvents: ClientEvents, options: BotOptionFlags)
+    public constructor(circuit: Circuit, agent: Agent, clientEvents: ClientEvents, options: BotOptionFlags, region?: Region)
     {
-        agent.localID = 0;
+        if (region === undefined)
+        {
+            agent.localID = 0;
+        }
+        this.region = region;
         this.options = options;
         this.fullStore = false;
         this.clientEvents = clientEvents;
@@ -299,7 +307,7 @@ export class ObjectStoreLite implements IObjectStore
                 const parent = this.objects.get(obj.ParentID);
                 if (parent !== undefined && parent.PCode === PCode.Avatar)
                 {
-                    const agent = this.agent.currentRegion.agents.get(parent.FullID.toString());
+                    const agent = this.home.agents.get(parent.FullID.toString());
                     if (agent !== undefined)
                     {
                         agent.removeAttachment(obj);
@@ -307,7 +315,7 @@ export class ObjectStoreLite implements IObjectStore
                 }
             }
 
-            const foundAgent = this.agent.currentRegion.agents.get(objectUUID.toString());
+            const foundAgent = this.home.agents.get(objectUUID.toString());
             if (foundAgent !== undefined)
             {
                 foundAgent.isVisible = false;
@@ -348,6 +356,10 @@ export class ObjectStoreLite implements IObjectStore
             }
             this.objects.delete(objectID);
             this.cachedMaterialOverrides.delete(objectID);
+            if (objectID === this.ownID)
+            {
+                this.setOwnLocalID(0);
+            }
         }
     }
 
@@ -401,8 +413,30 @@ export class ObjectStoreLite implements IObjectStore
         return nv;
     }
 
+    public get ownLocalID(): number
+    {
+        return this.region === undefined ? this.agent.localID : this.ownID;
+    }
+
+    /** The region these objects are in. */
+    protected get home(): Region
+    {
+        return this.region ?? this.agent.currentRegion;
+    }
+
+    /** The bot's avatar is this object here. The agent's own localID is the one in the region it is in. */
+    protected setOwnLocalID(localID: number): void
+    {
+        this.ownID = localID;
+        if (this.region === undefined || this.agent.currentRegion === this.region)
+        {
+            this.agent.localID = localID;
+        }
+    }
+
     public shutdown(): void
     {
+        this.objectCache?.close?.();
         if (this.selectedChecker !== undefined)
         {
             clearInterval(this.selectedChecker);
@@ -815,7 +849,7 @@ export class ObjectStoreLite implements IObjectStore
             {
                 newObject = true;
                 const newObj = new GameObject();
-                newObj.region = this.agent.currentRegion;
+                newObj.region = this.home;
                 this.objects.set(localID, newObj);
             }
 
@@ -839,14 +873,14 @@ export class ObjectStoreLite implements IObjectStore
 
                 if (objData.PCode === PCode.Avatar && obj.FullID.toString() === this.agent.agentID.toString())
                 {
-                    this.agent.localID = localID;
+                    this.setOwnLocalID(localID);
 
                     if (this.options & BotOptionFlags.StoreMyAttachmentsOnly)
                     {
                         for (const objParentID of this.objectsByParent.keys())
                         {
                             const parent = objParentID;
-                            if (parent !== this.agent.localID)
+                            if (parent !== this.ownLocalID)
                             {
                                 let foundAvatars = false;
                                 const p = this.objectsByParent.get(parent);
@@ -895,7 +929,7 @@ export class ObjectStoreLite implements IObjectStore
 
                 if (objData.PCode !== PCode.Avatar && this.options & BotOptionFlags.StoreMyAttachmentsOnly)
                 {
-                    if (this.agent.localID !== 0 && obj.ParentID !== this.agent.localID)
+                    if (this.ownLocalID !== 0 && obj.ParentID !== this.ownLocalID)
                     {
                         // Drop object
                         this.deleteObject(localID);
@@ -922,7 +956,7 @@ export class ObjectStoreLite implements IObjectStore
         {
             if (obj.PCode === PCode.Avatar)
             {
-                const agent = this.agent.currentRegion.agents.get(obj.FullID.toString());
+                const agent = this.home.agents.get(obj.FullID.toString());
                 if (agent !== undefined)
                 {
                     agent.processObjectUpdate(obj);
@@ -947,11 +981,11 @@ export class ObjectStoreLite implements IObjectStore
             const avatarID = obj.FullID.toString();
             if (newObject)
             {
-                const agent = this.agent.currentRegion.agents.get(avatarID);
+                const agent = this.home.agents.get(avatarID);
                 if (agent === undefined)
                 {
                     const av = Avatar.fromGameObject(obj);
-                    this.agent.currentRegion.agents.set(avatarID, av);
+                    this.home.agents.set(avatarID, av);
                     this.clientEvents.onAvatarEnteredRegion.next(av)
                 }
                 else
@@ -961,7 +995,7 @@ export class ObjectStoreLite implements IObjectStore
             }
             else
             {
-                const agent = this.agent.currentRegion.agents.get(avatarID);
+                const agent = this.home.agents.get(avatarID);
                 if (agent !== undefined)
                 {
                     agent.processObjectUpdate(obj);
@@ -981,7 +1015,7 @@ export class ObjectStoreLite implements IObjectStore
                 {
                     if (parentObj !== undefined && parentObj.PCode === PCode.Avatar)
                     {
-                        const avatar = this.agent.currentRegion.agents.get(parentObj.FullID.toString());
+                        const avatar = this.home.agents.get(parentObj.FullID.toString());
 
                         let invItemID = UUID.zero();
                         const attach = obj.NameValue.get('AttachItemID');
@@ -1015,7 +1049,7 @@ export class ObjectStoreLite implements IObjectStore
                         }
                         else
                         {
-                            this.agent.currentRegion.clientCommands.region.resolveObject(obj, {}).then(addToAvatar).catch(() =>
+                            this.home.clientCommands.region.resolveObject(obj, {}).then(addToAvatar).catch(() =>
                             {
                                 console.error('Failed to resolve new avatar attachment');
                             });
@@ -1094,7 +1128,7 @@ export class ObjectStoreLite implements IObjectStore
             if (!o)
             {
                 o = new GameObject();
-                o.region = this.agent.currentRegion;
+                o.region = this.home;
                 this.objects.set(localID, o);
             }
             o.deleted = false;
@@ -1153,7 +1187,7 @@ export class ObjectStoreLite implements IObjectStore
             }
             if (pcode !== PCode.Avatar && newObj && this.options & BotOptionFlags.StoreMyAttachmentsOnly)
             {
-                if (this.agent.localID !== 0 && o.ParentID !== this.agent.localID)
+                if (this.ownLocalID !== 0 && o.ParentID !== this.ownLocalID)
                 {
                     // Drop object
                     this.deleteObject(localID);

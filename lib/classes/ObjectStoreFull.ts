@@ -4,6 +4,7 @@ import type { ObjectUpdateCachedMessage } from './messages/ObjectUpdateCached';
 import type { ObjectUpdateCompressedMessage } from './messages/ObjectUpdateCompressed';
 import { RequestMultipleObjectsMessage } from './messages/RequestMultipleObjects';
 import type { Agent } from './Agent';
+import type { Region } from './Region';
 import { UUID } from './UUID';
 import { Quaternion } from './Quaternion';
 import { Vector3 } from './Vector3';
@@ -27,9 +28,9 @@ export class ObjectStoreFull extends ObjectStoreLite implements IObjectStore
 {
     public rtree?: RBush3D;
 
-    public constructor(circuit: Circuit, agent: Agent, clientEvents: ClientEvents, options: BotOptionFlags)
+    public constructor(circuit: Circuit, agent: Agent, clientEvents: ClientEvents, options: BotOptionFlags, region?: Region)
     {
-        super(circuit, agent, clientEvents, options);
+        super(circuit, agent, clientEvents, options, region);
         this.rtree = new RBush3D();
         this.fullStore = true;
     }
@@ -63,7 +64,7 @@ export class ObjectStoreFull extends ObjectStoreLite implements IObjectStore
             {
                 newObject = true;
                 obj = new GameObject();
-                obj.region = this.agent.currentRegion;
+                obj.region = this.home;
                 this.objects.set(localID, obj);
             }
             obj.deleted = false;
@@ -147,14 +148,14 @@ export class ObjectStoreFull extends ObjectStoreLite implements IObjectStore
 
             if (obj.PCode === PCode.Avatar && obj.FullID.toString() === this.agent.agentID.toString())
             {
-                this.agent.localID = localID;
+                this.setOwnLocalID(localID);
 
                 if (this.options & BotOptionFlags.StoreMyAttachmentsOnly)
                 {
                     for (const objParentID of this.objectsByParent.keys())
                     {
                         const parent = objParentID;
-                        if (parent !== this.agent.localID)
+                        if (parent !== this.ownLocalID)
                         {
                             let foundAvatars = false;
                             const objsByParent = this.objectsByParent.get(parent);
@@ -206,7 +207,7 @@ export class ObjectStoreFull extends ObjectStoreLite implements IObjectStore
                 objByParent.push(localID);
             }
 
-            if (objData.PCode !== PCode.Avatar && this.options & BotOptionFlags.StoreMyAttachmentsOnly && (this.agent.localID !== 0 && obj.ParentID !== this.agent.localID))
+            if (objData.PCode !== PCode.Avatar && this.options & BotOptionFlags.StoreMyAttachmentsOnly && (this.ownLocalID !== 0 && obj.ParentID !== this.ownLocalID))
             {
                 // Drop object
                 this.deleteObject(localID);
@@ -294,7 +295,7 @@ export class ObjectStoreFull extends ObjectStoreLite implements IObjectStore
         {
             newObj = true;
             o = new GameObject();
-            o.region = this.agent.currentRegion;
+            o.region = this.home;
             this.objects.set(localID, o);
         }
         o.ID = localID;
@@ -359,7 +360,7 @@ export class ObjectStoreFull extends ObjectStoreLite implements IObjectStore
             objsByNewParent.push(localID);
         }
 
-        if (pcode !== PCode.Avatar && newObj && this.options & BotOptionFlags.StoreMyAttachmentsOnly && (this.agent.localID !== 0 && o.ParentID !== this.agent.localID))
+        if (pcode !== PCode.Avatar && newObj && this.options & BotOptionFlags.StoreMyAttachmentsOnly && (this.ownLocalID !== 0 && o.ParentID !== this.ownLocalID))
         {
             // Drop object
             this.deleteObject(localID);

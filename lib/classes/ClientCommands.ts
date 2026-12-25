@@ -29,7 +29,7 @@ export class ClientCommands
     public inventory: InventoryCommands;
     public movement: MovementCommands;
 
-    public constructor(region: Region, agent: Agent, bot: Bot)
+    public constructor(region: Region, agent: Agent, bot: Bot, known?: ClientCommands)
     {
         this.network = new NetworkCommands(region, agent, bot);
         this.asset = new AssetCommands(region, agent, bot);
@@ -37,7 +37,7 @@ export class ClientCommands
         this.region = new RegionCommands(region, agent, bot);
         this.parcel = new ParcelCommands(region, agent, bot);
         this.grid = new GridCommands(region, agent, bot);
-        this.friends = new FriendCommands(region, agent, bot);
+        this.friends = new FriendCommands(region, agent, bot, known?.friends);
         this.comms = new CommunicationsCommands(region, agent, bot);
         this.agent = new AgentCommands(region, agent, bot);
         this.group = new GroupCommands(region, agent, bot);

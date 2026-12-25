@@ -1,4 +1,5 @@
 import { Subject, type Subscription } from 'rxjs';
+import type { AgentCommunicationEvent, BorderReachedEvent, NeighbourRegionEvent, RegionCrossedEvent, SimulatorEnabledEvent } from '../events/NeighbourEvents';
 import type { GroupChatClosedEvent } from '../events/GroupChatClosedEvent';
 import type { NewObjectEvent } from '../events/NewObjectEvent';
 import type { ObjectUpdatedEvent } from '../events/ObjectUpdatedEvent';
@@ -76,6 +77,16 @@ export class ClientEvents
     public onSimStats: Subject<SimStatsEvent> = new Subject<SimStatsEvent>();
     public onRegionRestart: Subject<RegionRestartEvent> = new Subject<RegionRestartEvent>();
     public onBalanceUpdated: Subject<BalanceUpdatedEvent> = new Subject<BalanceUpdatedEvent>();
+    /** A simulator is ready for us in a region around the bot's (EnableSimulator). */
+    public onSimulatorEnabled: Subject<SimulatorEnabledEvent> = new Subject<SimulatorEnabledEvent>();
+    /** The seed capability of such a simulator (EstablishAgentCommunication). */
+    public onAgentCommunication: Subject<AgentCommunicationEvent> = new Subject<AgentCommunicationEvent>();
+    /** The simulator hands the bot to the next region at a border (CrossedRegion). */
+    public onBorderReached: Subject<BorderReachedEvent> = new Subject<BorderReachedEvent>();
+    /** Connected to a region around the bot's, or no longer. */
+    public onNeighbourRegion: Subject<NeighbourRegionEvent> = new Subject<NeighbourRegionEvent>();
+    /** The bot has crossed a border: Bot.currentRegion is the new region. */
+    public onRegionCrossed: Subject<RegionCrossedEvent> = new Subject<RegionCrossedEvent>();
     public onScriptRunningReply = new Subject<{
         ItemID: UUID,
         Mono: boolean,

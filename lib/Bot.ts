@@ -7,7 +7,10 @@ import { UseCircuitCodeMessage } from './classes/messages/UseCircuitCode';
 import { CompleteAgentMovementMessage } from './classes/messages/CompleteAgentMovement';
 import { Message } from './enums/Message';
 import type { Packet } from './classes/Packet';
-import type { Region } from './classes/Region';
+import { Region } from './classes/Region';
+import { Neighbours } from './classes/Neighbours';
+import type { BorderReachedEvent } from './events/NeighbourEvents';
+import { RegionCrossedEvent } from './events/NeighbourEvents';
 import { LogoutRequestMessage } from './classes/messages/LogoutRequest';
 import { Utils } from './classes/Utils';
 import { RegionHandshakeReplyMessage } from './classes/messages/RegionHandshakeReply';
@@ -24,7 +27,7 @@ import { DisconnectEvent } from './events/DisconnectEvent';
 import type { KickUserMessage } from './classes/messages/KickUser';
 import { StartPingCheckMessage } from './classes/messages/StartPingCheck';
 import type { CompletePingCheckMessage } from './classes/messages/CompletePingCheck';
-import type { BotOptionFlags } from './enums/BotOptionFlags';
+import { BotOptionFlags } from './enums/BotOptionFlags';
 import { FilterResponse } from './enums/FilterResponse';
 import type { LogoutReplyMessage } from './classes/messages/LogoutReply';
 import type { EventQueueStateChangeEvent } from './events/EventQueueStateChangeEvent';
@@ -54,6 +57,9 @@ export class Bot
         resolve:  (value: (void | PromiseLike<void>)) => void
     }>();
     private stay = false;
+    private _neighbours?: Neighbours;
+    /** Taking the bot over a border. */
+    private crossing = false;
 
     /**
      * An object cache (like the viewer's): when set, cache probes from the sim are
@@ -70,6 +76,12 @@ export class Bot
     private _agent?: Agent;
     private _currentRegion?: Region;
     private _clientCommands?: ClientCommands;
+
+    /** The regions around the bot's, while logged in with BotOptionFlags.Neighbours. */
+    public get neighbours(): Neighbours | undefined
+    {
+        return this._neighbours;
+    }
 
     public get currentRegion(): Region
     {
@@ -108,6 +120,18 @@ export class Bot
         this.clientEvents = new ClientEvents();
         this.loginParams = login;
         this.options = options;
+
+        this.clientEvents.onBorderReached.subscribe((evt: BorderReachedEvent) =>
+        {
+            this.crossBorder(evt).catch((e: unknown) =>
+            {
+                console.error('The region crossing failed', e);
+                if (this._agent !== undefined && this._currentRegion !== undefined)
+                {
+                    this.kicked('The next region did not take us in');
+                }
+            });
+        });
 
         this.clientEvents.onEventQueueStateChange.subscribe((evt: EventQueueStateChangeEvent) =>
         {
@@ -158,22 +182,99 @@ export class Bot
         this._agent = response.agent;
         this._clientCommands = new ClientCommands(response.region, response.agent, this);
         this.currentRegion.clientCommands = this._clientCommands;
+        if (this.options & BotOptionFlags.Neighbours)
+        {
+            this._neighbours = new Neighbours(this);
+        }
         return response;
     }
 
     public async changeRegion(region: Region, requested: boolean): Promise<void>
     {
+        const near = await this._neighbours?.take(region.circuit.ipAddress, region.circuit.port);
+        if (near !== undefined)
+        {
+            // We are connected to it already.
+            const seed = region.seedCapability;
+            region.shutdown();
+            if (seed !== undefined)
+            {
+                near.setSeedCapability(seed);
+            }
+            await this.enterNeighbour(near, requested);
+            return;
+        }
         this.closeCircuit();
         this._currentRegion = region;
         this._clientCommands = new ClientCommands(this.currentRegion, this.agent, this);
         this._currentRegion.clientCommands = this._clientCommands;
-        if (this.ping !== null)
-        {
-            clearInterval(this.ping);
-            this.ping = null;
-        }
 
         await this.connectToSim(requested, true);
+        this._neighbours?.leaveFar();
+    }
+
+    /** A region on another simulator, for the bot to connect to. */
+    public newRegion(ip: string, port: number): Region
+    {
+        const region = new Region(this.agent, this.clientEvents, this.options);
+        const { circuit } = this.currentRegion;
+        region.circuit.circuitCode = circuit.circuitCode;
+        region.circuit.secureSessionID = circuit.secureSessionID;
+        region.circuit.sessionID = circuit.sessionID;
+        region.circuit.udpBlacklist = circuit.udpBlacklist;
+        region.circuit.ipAddress = ip;
+        region.circuit.port = port;
+        return region;
+    }
+
+    /** Tells a simulator who the circuit to it belongs to: the first message on it. Returns its sequence number. */
+    public useCircuit(region: Region): number
+    {
+        const { circuit } = region;
+        const msg: UseCircuitCodeMessage = new UseCircuitCodeMessage();
+        msg.CircuitCode = {
+            SessionID: circuit.sessionID,
+            ID: this.agent.agentID,
+            Code: circuit.circuitCode
+        };
+        return circuit.sendMessage(msg, PacketFlags.Reliable);
+    }
+
+    /** The answer to a region's handshake, with its object cache opened. */
+    public async handshakeReply(region: Region, handshakeMessage: RegionHandshakeMessage): Promise<RegionHandshakeReplyMessage>
+    {
+        const handshakeReply: RegionHandshakeReplyMessage = new RegionHandshakeReplyMessage();
+        handshakeReply.AgentData = {
+            AgentID: this.agent.agentID,
+            SessionID: region.circuit.sessionID
+        };
+        let flags = RegionProtocolFlags.SelfAppearanceSupport | RegionProtocolFlags.AgentAppearanceService;
+        if (this.objectCache)
+        {
+            let cache;
+            try
+            {
+                cache = await this.objectCache.openRegion(
+                    handshakeMessage.RegionInfo2.RegionID,
+                    handshakeMessage.RegionInfo.CacheID,
+                    Utils.BufferToStringSimple(handshakeMessage.RegionInfo.SimName)
+                );
+            }
+            catch (e: unknown)
+            {
+                console.error('Object cache: could not open the region', e);
+            }
+            region.objects.setObjectCache(cache);
+            if (cache?.size === 0)
+            {
+                // Nothing cached: the sim sends full updates instead of cache probes.
+                flags |= RegionProtocolFlags.ObjectCacheEmpty;
+            }
+        }
+        handshakeReply.RegionInfo = {
+            Flags: flags
+        };
+        return handshakeReply;
     }
 
     public async waitForEventQueue(timeout = 1000): Promise<void>
@@ -253,6 +354,7 @@ export class Bot
         }
         this.stayRegion = '';
         this.stayPosition = new Vector3();
+        this.closeNeighbours();
         this.closeCircuit();
         this.agent.shutdown();
         delete this._agent;
@@ -277,23 +379,9 @@ export class Bot
         this.agent.setCurrentRegion(this.currentRegion);
         const circuit = this.currentRegion.circuit;
         circuit.init();
-        const msg: UseCircuitCodeMessage = new UseCircuitCodeMessage();
-        msg.CircuitCode = {
-            SessionID: circuit.sessionID,
-            ID: this.agent.agentID,
-            Code: circuit.circuitCode
-        };
+        await circuit.waitForAck(this.useCircuit(this.currentRegion), 60000);
 
-        await circuit.waitForAck(circuit.sendMessage(msg, PacketFlags.Reliable), 60000);
-
-
-        const agentMovement: CompleteAgentMovementMessage = new CompleteAgentMovementMessage();
-        agentMovement.AgentData = {
-            AgentID: this.agent.agentID,
-            SessionID: circuit.sessionID,
-            CircuitCode: circuit.circuitCode
-        };
-        circuit.sendMessage(agentMovement, PacketFlags.Reliable);
+        this.completeMovement(this.currentRegion);
 
         let agentPosition: Vector3 | null = null;
         let regionName: string | null = null;
@@ -323,37 +411,7 @@ export class Bot
 
         const handshakeMessage = await circuit.waitForMessage<RegionHandshakeMessage>(Message.RegionHandshake, 10000);
 
-        const handshakeReply: RegionHandshakeReplyMessage = new RegionHandshakeReplyMessage();
-        handshakeReply.AgentData = {
-            AgentID: this.agent.agentID,
-            SessionID: circuit.sessionID
-        };
-        let flags = RegionProtocolFlags.SelfAppearanceSupport | RegionProtocolFlags.AgentAppearanceService;
-        if (this.objectCache)
-        {
-            let cache;
-            try
-            {
-                cache = await this.objectCache.openRegion(
-                    handshakeMessage.RegionInfo2.RegionID,
-                    handshakeMessage.RegionInfo.CacheID,
-                    Utils.BufferToStringSimple(handshakeMessage.RegionInfo.SimName)
-                );
-            }
-            catch (e: unknown)
-            {
-                console.error('Object cache: could not open the region', e);
-            }
-            this.currentRegion.objects.setObjectCache(cache);
-            if (cache?.size === 0)
-            {
-                // Nothing cached: the sim sends full updates instead of cache probes.
-                flags |= RegionProtocolFlags.ObjectCacheEmpty;
-            }
-        }
-        handshakeReply.RegionInfo = {
-            Flags: flags
-        };
+        const handshakeReply = await this.handshakeReply(this.currentRegion, handshakeMessage);
 
         // Before the handshake reply, which starts the sim sending the region: the throttle
         // (so the first flood comes at the bandwidth asked), and an AgentUpdate
@@ -421,7 +479,154 @@ export class Bot
         }
         await arrived;
         this.agent.circuitActive();
+        this.watchCircuit();
+    }
 
+    /** We are in this region now, as its simulator was told by the one before. */
+    private completeMovement(region: Region): void
+    {
+        const agentMovement: CompleteAgentMovementMessage = new CompleteAgentMovementMessage();
+        agentMovement.AgentData = {
+            AgentID: this.agent.agentID,
+            SessionID: region.circuit.sessionID,
+            CircuitCode: region.circuit.circuitCode
+        };
+        region.circuit.sendMessage(agentMovement, PacketFlags.Reliable);
+    }
+
+    /** The simulator hands us over at a border, to a region we are usually connected to already. */
+    private async crossBorder(to: BorderReachedEvent): Promise<void>
+    {
+        if (this._agent === undefined || this._currentRegion === undefined || this.crossing)
+        {
+            return;
+        }
+        this.crossing = true;
+        try
+        {
+            const from = this._currentRegion;
+            let region = await this._neighbours?.take(to.simIP, to.simPort);
+            if (region === undefined)
+            {
+                // Neighbours are off, or it couldn't be reached before.
+                region = this.newRegion(to.simIP, to.simPort);
+                region.regionHandle = to.regionHandle;
+                region.clientCommands = new ClientCommands(region, this.agent, this, this.clientCommands);
+                region.activateCaps(to.seedCapability);
+                region.circuit.init();
+                const shaken = region.circuit.waitForMessage<RegionHandshakeMessage>(Message.RegionHandshake, 60000);
+                const arrived = region.circuit.waitForMessage<AgentMovementCompleteMessage>(Message.AgentMovementComplete, 60000);
+                arrived.catch((_e: unknown) =>
+                {
+                    // (Awaited below, unless the handshake fails first.)
+                });
+                await region.circuit.waitForAck(this.useCircuit(region), 60000);
+                this.completeMovement(region);
+                const handshake = await shaken;
+                region.readHandshake(handshake);
+                region.circuit.sendMessage(await this.handshakeReply(region, handshake), PacketFlags.Reliable);
+                this.crossed(from, region, await arrived);
+                return;
+            }
+            region.setSeedCapability(to.seedCapability);
+            this.crossed(from, region, await this.moveInto(region));
+        }
+        finally
+        {
+            this.crossing = false;
+        }
+    }
+
+    /** Moves our agent into a region we are connected to. */
+    private async moveInto(region: Region): Promise<AgentMovementCompleteMessage>
+    {
+        const arrived = region.circuit.waitForMessage<AgentMovementCompleteMessage>(Message.AgentMovementComplete, 60000);
+        this.completeMovement(region);
+        return arrived;
+    }
+
+    private crossed(from: Region, region: Region, arrived: AgentMovementCompleteMessage): void
+    {
+        if (this._currentRegion !== from)
+        {
+            // Kicked, logged out or teleported meanwhile.
+            region.clientCommands.shutdown();
+            region.shutdown();
+            return;
+        }
+        this.makeCurrent(region);
+        const event = new RegionCrossedEvent();
+        event.from = from;
+        event.region = region;
+        event.position = arrived.Data.Position;
+        event.lookAt = arrived.Data.LookAt;
+        console.log('Crossed into region: ' + region.regionName);
+        this.clientEvents.onRegionCrossed.next(event);
+        this.leaveBehind(from);
+    }
+
+    /** A teleport to a region we are connected to already. */
+    private async enterNeighbour(region: Region, requested: boolean): Promise<void>
+    {
+        const from = this.currentRegion;
+        const arrived = await this.moveInto(region);
+        if (this._currentRegion !== from)
+        {
+            return;
+        }
+        this.makeCurrent(region);
+        this.agent.faceDirection(arrived.Data.LookAt);
+        if (this.stayRegion === '' || requested)
+        {
+            this.stayPut(this.stay, region.regionName, arrived.Data.Position);
+        }
+        this.leaveBehind(from);
+        this.arrived(false, arrived.Data.Position, arrived.Data.LookAt);
+    }
+
+    /** The region the bot was in is a neighbour now, or closed. */
+    private leaveBehind(from: Region): void
+    {
+        if (this._neighbours === undefined)
+        {
+            from.clientCommands.shutdown();
+            from.shutdown();
+            return;
+        }
+        this._neighbours.adopt(from);
+        this._neighbours.leaveFar();
+    }
+
+    /** The bot is in this region, connected to before: what was bound to the last one follows. */
+    private makeCurrent(region: Region): void
+    {
+        const from = this.currentRegion;
+        this.unwatchCircuit();
+        this._currentRegion = region;
+        this._clientCommands = region.clientCommands;
+        // The camera stays where it is in the world.
+        const { cameraCenter } = this.agent;
+        const x = from.regionHandle.getHighBitsUnsigned() - region.regionHandle.getHighBitsUnsigned();
+        const y = from.regionHandle.getLowBitsUnsigned() - region.regionHandle.getLowBitsUnsigned();
+        this.agent.cameraCenter = new Vector3([cameraCenter.x + x, cameraCenter.y + y, cameraCenter.z]);
+        this.agent.setCurrentRegion(region);
+        this.eventQueueRunning = Boolean((region.caps as unknown as { eventQueueClient?: unknown } | undefined)?.eventQueueClient);
+        this.clientCommands.network.setBandwidth(this.bandwidth, this.bandwidthShares).catch((e: unknown) =>
+        {
+            console.error('AgentThrottle not acknowledged', e);
+        });
+        this.agent.sendAgentUpdate();
+        this.watchCircuit();
+        region.requestDetails().catch((e: unknown) =>
+        {
+            console.error('No details of the region', e);
+        });
+    }
+
+    /** Pings the simulator of the region the bot is in, and follows its teleports. */
+    private watchCircuit(): void
+    {
+        const { circuit } = this.currentRegion;
         this.lastSuccessfulPing = new Date().getTime();
 
         this.ping = setInterval(() => {
@@ -594,26 +799,37 @@ export class Bot
 
     private closeCircuit(): void
     {
+        this.unwatchCircuit();
         this.currentRegion.shutdown();
+        delete this._currentRegion;
+
+        this.clientCommands.shutdown();
+        delete this._clientCommands;
+    }
+
+    private unwatchCircuit(): void
+    {
         if (this.circuitSubscription !== null)
         {
             this.circuitSubscription.unsubscribe();
             this.circuitSubscription = null;
         }
-        delete this._currentRegion;
-
-        this.clientCommands.shutdown();
-        delete this._clientCommands;
         if (this.ping !== null)
         {
             clearInterval(this.ping);
             this.ping = null;
         }
+    }
 
+    private closeNeighbours(): void
+    {
+        this._neighbours?.shutdown();
+        delete this._neighbours;
     }
 
     private kicked(message: string): void
     {
+        this.closeNeighbours();
         this.closeCircuit();
         this.agent.shutdown();
         delete this._agent;

@@ -8,3 +8,4 @@
 /dist
 /exampleMine
 /localDeploy.js
+/lib/deviceToken.json

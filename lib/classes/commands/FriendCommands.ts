@@ -34,11 +34,13 @@ import { Vector3 } from '../Vector3';
 export class FriendCommands extends CommandsBase
 {
     private friendMessages?: Subscription;
-    private readonly friendsList = new Map<string, Friend>();
+    private readonly friendsList: Map<string, Friend>;
 
-    public constructor(region: Region, agent: Agent, bot: Bot)
+    /** `known`: the friends as another region's commands have them, shared with these. */
+    public constructor(region: Region, agent: Agent, bot: Bot, known?: FriendCommands)
     {
         super(region, agent, bot);
+        this.friendsList = known?.friendsList ?? new Map<string, Friend>();
 
         // FriendResponse is handled by Comms because it's part of the InstantMessageImproved module.
         // We don't handle it here because it's always accompanied by an OnlineNotificationMessage.
@@ -53,6 +55,10 @@ export class FriendCommands extends CommandsBase
            void this.processPacket(packet);
         });
 
+        if (known !== undefined)
+        {
+            return;
+        }
         for (const buddy of agent.buddyList)
         {
             const friend = new Friend(buddy.buddyID, 'Unknown', 'Friend');

@@ -17,5 +17,11 @@ export enum BotOptionFlags
      */
     TerseUpdates = 32,
     /** Skip terse updates in every store, the full store included. Overrides TerseUpdates. */
-    NoTerseUpdates = 64
+    NoTerseUpdates = 64,
+    /**
+     * Follow the bot across region borders, and connect to the regions around it when
+     * Neighbours.setOn asks for it (Bot.neighbours). Each region then has its own
+     * ClientEvents, which pass events on to the bot's (RegionEvents).
+     */
+    Neighbours = 128
 }

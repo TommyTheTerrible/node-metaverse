@@ -37,6 +37,9 @@ export interface IObjectCacheRegion
 
     /** The sim killed the object: forget it. */
     remove: (localID: number) => void;
+
+    /** The bot has left the region: nothing more comes from it. */
+    close?: () => void;
 }
 
 /**

@@ -3,6 +3,7 @@ import * as dgram from 'dgram';
 import type { Socket } from 'dgram';
 import { Packet } from './Packet';
 import type { MessageBase } from './MessageBase';
+import { CloseCircuitMessage } from './messages/CloseCircuit';
 import { PacketAckMessage } from './messages/PacketAck';
 import { Message } from '../enums/Message';
 import type { StartPingCheckMessage } from './messages/StartPingCheck';
@@ -24,6 +25,8 @@ import type * as Long from 'long';
 
 /** Longest an ack waits for others to share its PacketAck (ms). */
 const ACK_FLUSH_MS = 50;
+/** The socket stays open this long for the last message (ms). */
+const CLOSE_AFTER_MS = 200;
 /** Most acks in one PacketAck (its block count is one byte). */
 const ACKS_PER_MESSAGE = 255;
 
@@ -378,6 +381,26 @@ export class Circuit
         const counts = this.sentCounts;
         this.sentCounts = new Map();
         return counts;
+    }
+
+    /** Tells the simulator that we are going (CloseCircuit). To be followed by shutdown. */
+    public sendClose(): void
+    {
+        const { client } = this;
+        if (client === null)
+        {
+            return;
+        }
+        this.sendMessage(new CloseCircuitMessage(), 0 as PacketFlags);
+        // Closing the socket now would lose the message: shutdown leaves it to this.
+        this.client = null;
+        client.removeAllListeners('message');
+        setTimeout(() =>
+        {
+            client.close();
+        }, CLOSE_AFTER_MS).unref();
+        this.onPacketReceived.complete();
+        this.onAckReceived.complete();
     }
 
     public shutdown(): void

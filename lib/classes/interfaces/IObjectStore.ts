@@ -7,6 +7,8 @@ import type { GetObjectsOptions } from '../commands/RegionCommands';
 export interface IObjectStore
 {
     rtree?: RBush3D;
+    /** The local ID of the bot's own avatar in this store's region; 0 while it isn't there. */
+    readonly ownLocalID: number;
     populateChildren: (obj: GameObject) => void;
     getObjectsByParent: (parentID: number) => GameObject[];
     shutdown: () => void;

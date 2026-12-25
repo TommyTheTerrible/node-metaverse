@@ -52,6 +52,7 @@ import { EconomyDataRequestMessage } from './messages/EconomyDataRequest';
 import type { EconomyDataMessage } from './messages/EconomyData';
 import { RegionEnvironment } from './public/RegionEnvironment';
 import { LLSD } from './llsd/LLSD';
+import { RegionEvents } from './RegionEvents';
 
 export class Region
 {
@@ -113,12 +114,17 @@ export class Region
     public terrainHeightRange10: number;
     public terrainHeightRange11: number;
 
+    /** We may manage its estate, as its handshake says. */
+    public isEstateManager = false;
+
     public handshakeComplete = false;
     public handshakeCompleteEvent: Subject<void> = new Subject<void>();
 
     public circuit: Circuit;
     public objects: IObjectStore;
     public caps: Caps;
+    /** Where `caps` came from. */
+    public seedCapability?: string;
     public comms: Comms;
     public clientEvents: ClientEvents;
     public clientCommands: ClientCommands;
@@ -188,15 +194,20 @@ export class Region
         }
         this.agent = agent;
         this.options = options;
+        if (options & BotOptionFlags.Neighbours)
+        {
+            // Before the first login is through the agent has no region yet: that one is ours.
+            clientEvents = new RegionEvents(clientEvents, () => agent.currentRegion === undefined || agent.currentRegion === this);
+        }
         this.clientEvents = clientEvents;
         this.circuit = new Circuit();
         if (options & BotOptionFlags.LiteObjectStore)
         {
-            this.objects = new ObjectStoreLite(this.circuit, agent, clientEvents, options);
+            this.objects = new ObjectStoreLite(this.circuit, agent, clientEvents, options, this);
         }
         else
         {
-            this.objects = new ObjectStoreFull(this.circuit, agent, clientEvents, options);
+            this.objects = new ObjectStoreFull(this.circuit, agent, clientEvents, options, this);
         }
         this.comms = new Comms(this.circuit, agent, clientEvents);
 
@@ -255,7 +266,7 @@ export class Region
                         const foundAgent = this.agents.get(agentData.AgentID.toString());
                         if (foundAgent === undefined)
                         {
-                            let resolved = await this.clientCommands.grid.avatarKey2Name(agentData.AgentID);
+                            let resolved = await (this.agent.currentRegion ?? this).clientCommands.grid.avatarKey2Name(agentData.AgentID);
                             if (Array.isArray(resolved))
                             {
                                 resolved = resolved[0];
@@ -1069,8 +1080,18 @@ export class Region
         return document.end({ pretty: true, allowEmpty: true });
     }
 
+    /** The region's seed capability, as another simulator gave it: asks for its capabilities, unless we have them from it. */
+    public setSeedCapability(seedURL: string): void
+    {
+        if (this.seedCapability !== seedURL)
+        {
+            this.activateCaps(seedURL);
+        }
+    }
+
     public activateCaps(seedURL: string): void
     {
+        this.seedCapability = seedURL;
         if (this.caps !== undefined)
         {
             this.caps.shutdown();
@@ -1078,13 +1099,14 @@ export class Region
         this.caps = new Caps(this.agent, seedURL, this.clientEvents);
     }
 
-    public async handshake(handshake: RegionHandshakeMessage): Promise<void>
+    /** What the region's handshake says of it. */
+    public readHandshake(handshake: RegionHandshakeMessage): void
     {
         this.regionName = Utils.BufferToStringSimple(handshake.RegionInfo.SimName);
         this.simAccess = handshake.RegionInfo.SimAccess;
         this.regionFlags = handshake.RegionInfo.RegionFlags;
         this.regionOwner = handshake.RegionInfo.SimOwner;
-        this.agent.setIsEstateManager(handshake.RegionInfo.IsEstateManager);
+        this.isEstateManager = handshake.RegionInfo.IsEstateManager;
         this.waterHeight = handshake.RegionInfo.WaterHeight;
         this.billableFactor = handshake.RegionInfo.BillableFactor;
         this.cacheID = handshake.RegionInfo.CacheID;
@@ -1110,7 +1132,19 @@ export class Region
         this.coloName = Utils.BufferToStringSimple(handshake.RegionInfo3.ColoName);
         this.productSKU = Utils.BufferToStringSimple(handshake.RegionInfo3.ProductSKU);
         this.productName = Utils.BufferToStringSimple(handshake.RegionInfo3.ProductName);
+    }
 
+    /** Reads the handshake, and asks for the rest that is known of the region the bot is in. */
+    public async handshake(handshake: RegionHandshakeMessage): Promise<void>
+    {
+        this.readHandshake(handshake);
+        await this.requestDetails();
+    }
+
+    /** What the handshake doesn't say: estate, limits, place on the map, environment. */
+    public async requestDetails(): Promise<void>
+    {
+        this.agent.setIsEstateManager(this.isEstateManager);
 
         const request: RequestRegionInfoMessage = new RequestRegionInfoMessage();
         request.AgentData = {
@@ -1144,7 +1178,7 @@ export class Region
             Godlike: false
         };
         msg.NameData = {
-            Name: handshake.RegionInfo.SimName
+            Name: Utils.StringToBuffer(this.regionName)
         };
         this.circuit.sendMessage(msg, PacketFlags.Reliable);
         await this.circuit.waitForMessage<MapBlockReplyMessage>(Message.MapBlockReply, 30000, (filterMsg: MapBlockReplyMessage): FilterResponse =>
@@ -1188,7 +1222,8 @@ export class Region
         this.parcelPropertiesSubscription.unsubscribe();
         this.messageSubscription.unsubscribe();
         this.comms.shutdown();
-        this.caps.shutdown();
+        // (A neighbour can go before its capabilities have come.)
+        (this.caps as Caps | undefined)?.shutdown();
         this.objects.shutdown();
         this.resolver.shutdown();
         this.circuit.shutdown();

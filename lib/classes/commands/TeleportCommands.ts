@@ -1,5 +1,5 @@
 import { CommandsBase } from './CommandsBase';
-import { Region } from '../Region';
+import type { Region } from '../Region';
 import { TeleportEventType } from '../../enums/TeleportEventType';
 import { TeleportLureRequestMessage } from '../messages/TeleportLureRequest';
 import type { Vector3 } from '../Vector3';
@@ -25,7 +25,8 @@ export class TeleportCommands extends CommandsBase
         super(region, agent, bot);
         this.teleportSubscription = this.bot.clientEvents.onTeleportEvent.subscribe((e: TeleportEvent) =>
         {
-            if (e.eventType === TeleportEventType.TeleportCompleted)
+            // (A neighbouring region has commands of its own.)
+            if (e.eventType === TeleportEventType.TeleportCompleted && this.bot.currentRegion === this.currentRegion)
             {
                 if (!this.expectingTeleport)
                 {
@@ -35,13 +36,7 @@ export class TeleportCommands extends CommandsBase
                         return;
                     }
 
-                    const newRegion: Region = new Region(this.agent, this.bot.clientEvents, this.currentRegion.options);
-                    newRegion.circuit.circuitCode = this.currentRegion.circuit.circuitCode;
-                    newRegion.circuit.secureSessionID = this.currentRegion.circuit.secureSessionID;
-                    newRegion.circuit.sessionID = this.currentRegion.circuit.sessionID;
-                    newRegion.circuit.udpBlacklist = this.currentRegion.circuit.udpBlacklist;
-                    newRegion.circuit.ipAddress = e.simIP;
-                    newRegion.circuit.port = e.simPort;
+                    const newRegion = this.bot.newRegion(e.simIP, e.simPort);
                     newRegion.activateCaps(e.seedCapability);
 
                     this.bot.changeRegion(newRegion, false).then(() =>
@@ -169,13 +164,7 @@ export class TeleportCommands extends CommandsBase
                         }
 
                         // Successful teleport! First, rip apart circuit
-                        const region: Region = new Region(this.agent, this.bot.clientEvents, this.currentRegion.options);
-                        region.circuit.circuitCode = this.currentRegion.circuit.circuitCode;
-                        region.circuit.secureSessionID = this.currentRegion.circuit.secureSessionID;
-                        region.circuit.sessionID = this.currentRegion.circuit.sessionID;
-                        region.circuit.udpBlacklist = this.currentRegion.circuit.udpBlacklist;
-                        region.circuit.ipAddress = e.simIP;
-                        region.circuit.port = e.simPort;
+                        const region = this.bot.newRegion(e.simIP, e.simPort);
                         region.activateCaps(e.seedCapability);
 
                         this.bot.changeRegion(region, requested).then(() =>
